@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use spec_lang::{check_source, compile_to_rust};
+use spec_lang::{check_source, compile_file_to_rust, compile_to_rust};
 
 fn repo_file(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -439,6 +439,71 @@ mod behavioral_tests {
 "#,
                 );
             }
+            "api_gateway" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn composes_std_token_bucket_bulkhead_and_idempotency() {
+        let cfg = RouteConfig {
+            upstream: "https://api.internal".to_string(),
+            timeout_ms: 1000,
+        };
+        let mut gw = ApiGateway::new(
+            cfg,
+            TokenBucket::Ready { tokens: 2, capacity: 2 },
+            Bulkhead::Available { in_flight: 0, limit: 2 },
+            CircuitBreaker::Closed { failures: 0 },
+        )
+        .expect("gateway initialized");
+        assert_eq!(gw.dedup, Idempotency::New);
+
+        // TokenBucket rejects exceeding capacity
+        assert_eq!(
+            gw.rate_limit.clone().transition(
+                TokenBucketEvent::Refill,
+                TokenBucket::Ready { tokens: 5, capacity: 2 },
+            ),
+            Err(TransitionError::InvariantViolation("tokens <= capacity"))
+        );
+
+        // Consuming down to 1 then throttling works
+        gw.rate_limit = gw
+            .rate_limit
+            .transition(
+                TokenBucketEvent::Consume,
+                TokenBucket::Ready { tokens: 1, capacity: 2 },
+            )
+            .unwrap()
+            .transition(
+                TokenBucketEvent::Consume,
+                TokenBucket::Throttled { capacity: 2 },
+            )
+            .unwrap();
+        assert_eq!(gw.rate_limit.state_name(), "Throttled");
+
+        // Bulkhead saturates at limit == 2
+        gw.concurrency = gw
+            .concurrency
+            .transition(
+                BulkheadEvent::Acquire,
+                Bulkhead::Available { in_flight: 1, limit: 2 },
+            )
+            .unwrap()
+            .transition(
+                BulkheadEvent::Acquire,
+                Bulkhead::Saturated { limit: 2 },
+            )
+            .unwrap();
+        assert_eq!(gw.concurrency.state_name(), "Saturated");
+    }
+}
+"#,
+                );
+            }
             _ => {}
         }
 
@@ -649,4 +714,90 @@ mod golden_behavioral_tests {
         .status()
         .expect("failed to run README golden test binary");
     assert!(run.success(), "README golden behavioral tests failed");
+}
+
+#[test]
+fn all_std_modules_check_and_compile() {
+    let tmp = std::env::temp_dir().join("spec_lang_std_check");
+    fs::create_dir_all(&tmp).unwrap();
+
+    for name in ["resilience", "sync", "flow"] {
+        let src = repo_file(&format!("std/{}.spec", name));
+        let rust_code = compile_to_rust(&src)
+            .unwrap_or_else(|errs| panic!("std/{}.spec failed:\n{}", name, errs.join("\n")));
+
+        let rs_path = tmp.join(format!("std_{}.rs", name));
+        let bin_path = tmp.join(format!("std_{}_test", name));
+        fs::write(&rs_path, rust_code).unwrap();
+
+        let status = Command::new("rustc")
+            .arg("--edition=2024")
+            .arg("--test")
+            .arg(&rs_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .status()
+            .expect("failed to invoke rustc");
+        assert!(status.success(), "rustc failed on std/{}.spec", name);
+    }
+}
+
+#[test]
+fn rejects_unknown_std_module_and_unknown_item() {
+    let bad_mod = "use std::nonexistent::Foo;\n";
+    let errs = check_source(bad_mod).unwrap_err();
+    assert!(errs.iter().any(|e| e.contains("unknown std module")));
+
+    let bad_item = "use std::resilience::DoesNotExist;\n";
+    let errs = check_source(bad_item).unwrap_err();
+    assert!(errs
+        .iter()
+        .any(|e| e.contains("has no item named 'DoesNotExist'")));
+}
+
+#[test]
+fn supports_local_relative_use_imports() {
+    let tmp = std::env::temp_dir().join("spec_lang_local_mod");
+    fs::create_dir_all(&tmp).unwrap();
+
+    let helper_path = tmp.join("status.spec");
+    fs::write(
+        &helper_path,
+        r#"
+enum Status {
+    Pending -> Active on Activate,
+    Active -> Done on Finish,
+    Done -> !,
+}
+"#,
+    )
+    .unwrap();
+
+    let app_path = tmp.join("app.spec");
+    fs::write(
+        &app_path,
+        r#"
+use self::status::Status;
+
+system App {
+    status: Status = Pending,
+}
+"#,
+    )
+    .unwrap();
+
+    let rust_code = compile_file_to_rust(&app_path).expect("local `use self::status::Status` failed");
+    let rs_path = tmp.join("app_gen.rs");
+    let bin_path = tmp.join("app_gen_test");
+    fs::write(&rs_path, rust_code).unwrap();
+
+    let status = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--test")
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .status()
+        .expect("failed to invoke rustc");
+    assert!(status.success(), "rustc failed on local-import generated app");
 }

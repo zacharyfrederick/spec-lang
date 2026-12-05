@@ -32,6 +32,7 @@ cargo test
 
 | Primitive | Role |
 | :--- | :--- |
+| `use` | Rust-style imports from embedded `std::*` or local `self::*` / `super::*` `.spec` modules |
 | `type` | Domain data structures (`pub struct`) |
 | `enum` | State machines with per-state typed payloads (`pub enum` + `Event` + `transition()`) |
 | `->` / `-> !` | Allowed state transitions and terminal states (`is_terminal()`) |
@@ -40,6 +41,19 @@ cargo test
 | `system` | Struct composing multiple machines with initial states (`new()` + `check_invariants()`) |
 | `invariant` | State, transition (`From -> To`), and `system`-level invariants |
 | `fn` / `effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` |
+
+## Standard Library (`std`)
+
+`specc` bundles three verified standard library modules directly into the compiler binary:
+
+- **`std::resilience`** — `Retrying<Req, Res>`, `CircuitBreaker`, `TokenBucket`, `Bulkhead`
+- **`std::sync`** — `Lease` (monotonic fencing tokens), `Idempotency<Res>`, `Outbox<Msg>`
+- **`std::flow`** — `Approval<Action>`, `SagaStep<Out>`, `Job<In, Out>`
+
+```rust
+use std::resilience::{CircuitBreaker, TokenBucket, Bulkhead};
+use std::sync::Idempotency;
+```
 
 ## Complete Example (Golden Test)
 
@@ -113,17 +127,22 @@ See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world
 ```text
 ├── docs/
 │   ├── design.md                # Thesis, tradeoffs, and v2/v3 roadmap
-│   ├── examples.md              # Catalog of all 10 real-world example specs
+│   ├── examples.md              # Catalog of all 11 real-world example specs
 │   └── compiler.spec            # Self-hosting spec of the compiler itself
-├── examples/                    # 10 end-to-end tested .spec programs
+├── std/                         # Embedded standard library (.spec modules)
+│   ├── resilience.spec          # Retrying, CircuitBreaker, TokenBucket, Bulkhead
+│   ├── sync.spec                # Lease, Idempotency, Outbox
+│   └── flow.spec                # Approval, SagaStep, Job
+├── examples/                    # 11 end-to-end tested .spec programs
 ├── src/
 │   ├── main.rs                  # CLI (`specc check` / `specc build`)
 │   ├── lib.rs                   # Library entrypoints
 │   ├── ast.rs                   # AST / IR definitions
 │   ├── lexer.rs                 # Tokenizer
 │   ├── parser.rs                # Recursive-descent parser
-│   ├── check.rs                 # State-graph & semantic validator
-│   └── codegen.rs               # Rust + guards + systems + Holes trait codegen
+│   ├── loader.rs                # Embedded std + local `use` module loader
+│   ├── check.rs                 # State-graph & cross-module validator
+│   └── codegen.rs               # Rust + modules + guards + systems + Holes codegen
 └── tests/
     ├── compiler_tests.rs        # Graph validation, golden diff, and rustc e2e tests
     └── golden/

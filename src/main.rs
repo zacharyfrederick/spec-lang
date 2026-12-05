@@ -3,7 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process;
 
-use spec_lang::{check_source, compile_to_rust};
+use spec_lang::{check_file, compile_file_to_rust};
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -16,21 +16,15 @@ fn main() {
 
     let cmd = args[1].as_str();
     let input = PathBuf::from(&args[2]);
-    let src = match fs::read_to_string(&input) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("error: failed to read '{}': {}", input.display(), e);
-            process::exit(1);
-        }
-    };
 
     match cmd {
-        "check" => match check_source(&src) {
-            Ok(spec) => {
+        "check" => match check_file(&input) {
+            Ok(pkg) => {
                 println!(
-                    "ok: {} ({} items verified)",
+                    "ok: {} ({} items, {} imported modules verified)",
                     input.display(),
-                    spec.items.len()
+                    pkg.root.items.len(),
+                    pkg.modules.len()
                 );
             }
             Err(errs) => {
@@ -53,7 +47,7 @@ fn main() {
                 }
             }
 
-            match compile_to_rust(&src) {
+            match compile_file_to_rust(&input) {
                 Ok(rust_code) => {
                     if let Some(path) = out_path {
                         if let Err(e) = fs::write(&path, &rust_code) {

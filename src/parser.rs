@@ -79,7 +79,9 @@ impl Parser {
     fn parse_file(&mut self) -> Result<SpecFile, String> {
         let mut items = Vec::new();
         while !self.at_eof() {
-            if self.is_ident("type") {
+            if self.is_ident("use") {
+                items.push(Item::Use(self.parse_use()?));
+            } else if self.is_ident("type") {
                 items.push(Item::Type(self.parse_type()?));
             } else if self.is_ident("enum") {
                 items.push(Item::Enum(self.parse_enum()?));
@@ -100,6 +102,58 @@ impl Parser {
             }
         }
         Ok(SpecFile { items })
+    }
+
+    fn parse_use(&mut self) -> Result<UseDecl, String> {
+        let span = self.expect_kw("use")?;
+        let mut segments = Vec::new();
+        let (first, _) = self.expect_ident()?;
+        segments.push(first);
+
+        let mut imported_items = Vec::new();
+        while self.peek().kind == TokenKind::ColonColon {
+            self.bump();
+            if self.peek().kind == TokenKind::LBrace {
+                self.bump();
+                while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
+                    let (item, _) = self.expect_ident()?;
+                    imported_items.push(item);
+                    if self.peek().kind == TokenKind::Comma {
+                        self.bump();
+                    }
+                }
+                self.expect_kind(TokenKind::RBrace)?;
+                break;
+            } else {
+                let (seg, _) = self.expect_ident()?;
+                segments.push(seg);
+            }
+        }
+        self.expect_kind(TokenKind::Semi)?;
+
+        if imported_items.is_empty() {
+            if segments.len() < 2 {
+                return Err(format!(
+                    "Invalid `use` path at {}:{}: expected `module::Item`",
+                    span.line, span.col
+                ));
+            }
+            let item = segments.pop().unwrap();
+            imported_items.push(item);
+        }
+
+        if segments.is_empty() {
+            return Err(format!(
+                "Invalid `use` path at {}:{}: missing module path",
+                span.line, span.col
+            ));
+        }
+
+        Ok(UseDecl {
+            module_path: segments,
+            items: imported_items,
+            span,
+        })
     }
 
     fn parse_type_expr(&mut self) -> Result<String, String> {

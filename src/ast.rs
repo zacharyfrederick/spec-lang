@@ -13,11 +13,21 @@ pub struct SpecFile {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Item {
+    Use(UseDecl),
     Type(TypeDef),
     Enum(EnumDef),
     System(SystemDef),
     Invariant(InvariantDef),
     Hole(HoleDef),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UseDecl {
+    /// Module path segments, e.g. `["std", "resilience"]` or `["self", "order"]`.
+    pub module_path: Vec<String>,
+    /// Imported item names, e.g. `["Retrying", "CircuitBreaker"]`.
+    pub items: Vec<String>,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

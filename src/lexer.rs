@@ -15,6 +15,7 @@ pub enum TokenKind {
     LAngle,    // <
     RAngle,    // >
     Colon,     // :
+    ColonColon,// ::
     Comma,     // ,
     Semi,      // ;
     Eq,        // =
@@ -76,6 +77,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
             let matched = match two {
                 ('-', '>') => Some((TokenKind::Arrow, "->")),
                 ('=', '>') => Some((TokenKind::FatArrow, "=>")),
+                (':', ':') => Some((TokenKind::ColonColon, "::")),
                 ('=', '=') => Some((TokenKind::EqEq, "==")),
                 ('!', '=') => Some((TokenKind::BangEq, "!=")),
                 ('<', '=') => Some((TokenKind::LtEq, "<=")),

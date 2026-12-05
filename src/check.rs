@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ast::*;
+use crate::loader::{LoadedPackage, canonical_module_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
@@ -14,21 +15,90 @@ impl std::fmt::Display for Diagnostic {
     }
 }
 
+pub fn check_package(pkg: &LoadedPackage) -> Result<(), Vec<Diagnostic>> {
+    let mut diags = Vec::new();
+    for (mod_key, dep) in &pkg.modules {
+        if let Err(dep_diags) = check_file_with_modules(dep, &pkg.modules) {
+            for d in dep_diags {
+                diags.push(Diagnostic {
+                    message: format!("[{}] {}", mod_key, d.message),
+                    span: d.span,
+                });
+            }
+        }
+    }
+    if let Err(root_diags) = check_file_with_modules(&pkg.root, &pkg.modules) {
+        diags.extend(root_diags);
+    }
+    if diags.is_empty() {
+        Ok(())
+    } else {
+        Err(diags)
+    }
+}
+
 pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
+    check_file_with_modules(file, &std::collections::BTreeMap::new())
+}
+
+fn check_file_with_modules(
+    file: &SpecFile,
+    modules: &std::collections::BTreeMap<String, SpecFile>,
+) -> Result<(), Vec<Diagnostic>> {
     let mut diags = Vec::new();
 
-    let mut enums: HashMap<&str, &EnumDef> = HashMap::new();
+    let mut local_enums: HashMap<&str, &EnumDef> = HashMap::new();
+    let mut all_enums: HashMap<&str, &EnumDef> = HashMap::new();
     let mut systems: HashMap<&str, &SystemDef> = HashMap::new();
+
+    // Resolve `use` declarations first
+    for item in &file.items {
+        if let Item::Use(u) = item {
+            let key = canonical_module_key(&u.module_path);
+            let Some(dep) = modules.get(&key) else {
+                diags.push(Diagnostic {
+                    message: format!("Unloaded module '{}'", key),
+                    span: u.span.clone(),
+                });
+                continue;
+            };
+            for name in &u.items {
+                let mut found = false;
+                for dep_item in &dep.items {
+                    match dep_item {
+                        Item::Enum(e) if &e.name == name => {
+                            all_enums.insert(e.name.as_str(), e);
+                            found = true;
+                        }
+                        Item::Type(t) if &t.name == name => {
+                            found = true;
+                        }
+                        Item::System(s) if &s.name == name => {
+                            found = true;
+                        }
+                        _ => {}
+                    }
+                }
+                if !found {
+                    diags.push(Diagnostic {
+                        message: format!("Module '{}' has no item named '{}'", key, name),
+                        span: u.span.clone(),
+                    });
+                }
+            }
+        }
+    }
 
     for item in &file.items {
         match item {
             Item::Enum(e) => {
-                if enums.insert(e.name.as_str(), e).is_some() {
+                if local_enums.insert(e.name.as_str(), e).is_some() {
                     diags.push(Diagnostic {
                         message: format!("Duplicate enum '{}'", e.name),
                         span: e.span.clone(),
                     });
                 }
+                all_enums.insert(e.name.as_str(), e);
             }
             Item::System(s) => {
                 if systems.insert(s.name.as_str(), s).is_some() {
@@ -42,7 +112,7 @@ pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
         }
     }
 
-    for e in enums.values() {
+    for e in local_enums.values() {
         check_enum(e, &mut diags);
     }
 
@@ -50,7 +120,7 @@ pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
         for field in &s.fields {
             if let Some(init) = &field.initial {
                 let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
-                if let Some(target_enum) = enums.get(base_ty) {
+                if let Some(target_enum) = all_enums.get(base_ty) {
                     let exists = target_enum.variants.iter().any(|v| &v.name == init);
                     if !exists {
                         diags.push(Diagnostic {
@@ -68,7 +138,7 @@ pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
 
     for item in &file.items {
         if let Item::Invariant(inv) = item {
-            if let Some(e) = enums.get(inv.target.as_str()) {
+            if let Some(e) = all_enums.get(inv.target.as_str()) {
                 check_enum_invariant(e, inv, &mut diags);
             } else if !systems.contains_key(inv.target.as_str()) {
                 diags.push(Diagnostic {

@@ -1,23 +1,6 @@
-// Generic retrying state machine composed into a webhook delivery system.
+// Webhook delivery built directly on std::resilience::Retrying.
 
-enum Retrying<Req, Res> {
-    Idle
-        -> InFlight on Start,
-
-    InFlight { req: Req, attempt: u8 }
-        -> Succeeded on Ok
-        -> Waiting on TransientErr when attempt < 3
-        -> DeadLetter on FatalErr
-        -> DeadLetter on TransientErr when attempt >= 3,
-
-    Waiting { req: Req, attempt: u8, retry_at: u64 }
-        -> InFlight on RetryDue,
-
-    Succeeded { res: Res } -> !,
-
-    DeadLetter { req: Req, reason: String }
-        -> InFlight on ManualReplay,
-}
+use std::resilience::Retrying;
 
 system WebhookDelivery {
     idempotency_key: String,
