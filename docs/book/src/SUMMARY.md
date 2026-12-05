@@ -9,11 +9,15 @@
 
 # Core Language
 
-- [State Machines, Payloads, and Generics](03_state_machines_and_guards.md)
-- [Invariants, `is Variant`, and Collection Logic](04_invariants_and_collections.md)
-- [Systems, `specc verify`, and `atomic` Coordination](05_systems_atomics_and_verification.md)
+- [State Machines, Types, and Guards](03_state_machines_and_guards.md)
+- [Systems, `specc verify`, and `atomic` Coordination](04_systems_atomics_and_verification.md)
+- [Invariants, `is Variant`, and Collection Logic](05_invariants_and_collections.md)
 
 # Building Real Systems
 
 - [Modules and the Standard Library (`std`)](06_modules_and_std.md)
 - [Capstone: Holes, `async effect`, and a Real Multi-File System](07_holes_and_building_a_real_system.md)
+
+---
+
+[Appendix: Why This Works (The Math & Type Theory)](appendix_math.md)

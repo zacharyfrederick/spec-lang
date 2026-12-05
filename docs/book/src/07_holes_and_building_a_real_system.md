@@ -1,31 +1,100 @@
 # Chapter 7: Capstone — Holes, `async effect`, and a Real Multi-File System
 
-To see every piece working together at real-world scale, open [`examples/ibkr_order_entry/`](../../../examples/ibkr_order_entry/)—a complete IBKR day/swing order entry control plane compressed into **3 files (~200 lines total)**.
+To see every feature working together at real-world scale, let's walk through [`examples/ibkr_order_entry/`](../../../examples/ibkr_order_entry/)—a 3-file live stock-trading order entry engine compressed into ~200 lines of spec.
+
+> **Domain Glossary (for non-traders):**
+> - **IBKR / TWS:** Interactive Brokers' desktop trading gateway. Error codes `1100`, `1101`, and `1102` signal upstream broker link loss, market-data reset, and link restoration.
+> - **Campaign:** A single trade thesis (either **Long** = profit when price rises, or **Short** = profit when price falls). You can hold multiple independent campaigns on the same stock ticker.
+> - **Protective Stop:** A standing broker order that exits your shares if price moves against you.
+> - **Over-protection:** Having live stop shares + working partial-exit shares exceed your actual broker shares (if both fill, you accidentally flip to the opposite side!).
 
 ---
 
-## 1. Layering a Real System
+## 1. File 1: `broker.spec` — Coordinated Connection Gate
 
-Rather than mirroring messy imperative classes, the spec splits the app into four clean responsibilities:
-
-1. **Broker Gate (`broker.spec`):**
-   Composes `std::net::{Connection, StreamCursor}`, `std::resilience::{TokenBucket, Bulkhead, CircuitBreaker}`, and `IbkrLink` (`Tws1100` / `1101` / `1102`) with `atomic` handshakes (`CompleteHandshake`, `DropAndClose`).
-   Running `specc verify examples/ibkr_order_entry/broker.spec` statically proves **0 violations** across all reachable states.
-2. **Campaign Lifecycle (`book.spec`):**
-   Uses one unified Long/Short `CampaignPosition` machine—making concurrent mutations on the same campaign and `Closed + ActiveStop` states **unrepresentable** without separate lock sets. Pairs it with `ReconcileState`, `std::net::Subscription`, `std::sync::VersionedCache`, and `std::flow::Approval`.
-3. **Book-Wide Safety (`order_entry.spec`):**
-   Keys `campaigns` by `campaign_id` (allowing multiple campaigns on the same ticker) alongside `broker_symbols`, enforced by three compiled `Map` invariants:
-   - Per-campaign safety: `forall c in campaigns { c.live_stop_qty + c.open_exit_qty <= c.campaign_qty };`
-   - Per-ticker over-protection: `forall b in broker_symbols { sum(c in campaigns where c.symbol == b.symbol => c.live_stop_qty + c.open_exit_qty) <= b.broker_qty };`
-   - IBKR market-data cap: `count(b in broker_symbols where !(b.subscription is Unsubscribed)) <= max_data_lines;`
-4. **Ledger & Ops (`order_entry.spec`):**
-   `exec_dedup` (`Idempotency`), `audit_outbox` (`Outbox`), `journal_export` (`Retrying`), `adaptive_algo` (`FeatureFlag`), and `lifecycle` (`GracefulShutdown`).
-
----
-
-## 2. Drawing the `fn` vs. `effect` vs. `async effect` Boundary
+`broker.spec` combines `std::net` and `std::resilience` with `atomic` handshakes so `socket` and `link` can never disagree:
 
 ```rust
+use std::net::{Connection, StreamCursor};
+use std::resilience::{Bulkhead, CircuitBreaker, TokenBucket};
+
+system BrokerSession {
+    socket: Connection = Disconnected,
+    link: IbkrLink = Down,
+    event_stream: StreamCursor = Idle,
+    api_rate: TokenBucket,
+    api_bulkhead: Bulkhead,
+    api_breaker: CircuitBreaker,
+
+    atomic CompleteHandshake {
+        socket: Connecting -> Connected on ConnectedOk;
+        link: Down -> Up on SocketConnected;
+    }
+
+    atomic DropAndClose {
+        socket: Connected -> Closed on Close;
+        link: Up -> Down on SocketDisconnected;
+    }
+    // ... plus HandleTws1100, HandleTws1101, FinishResubscribe, HandleTws1102
+}
+
+invariant BrokerSession {
+    !(socket == Disconnected && link == Up);
+    !(socket == Closed && link == Up);
+}
+```
+
+Running `specc verify examples/ibkr_order_entry/broker.spec` exhaustively proves **0 violations** across all reachable states.
+
+---
+
+## 2. File 2: `book.spec` — One Unified Lifecycle + Wildcard Faults
+
+Instead of separate lock flags and a `Campaign × StopState` matrix, `book.spec` defines one Long/Short `CampaignPosition` machine with a wildcard fault rule:
+
+```rust
+enum CampaignPosition {
+    Flat
+        -> EnteringLong on SubmitLongEntry
+        -> EnteringShort on SubmitShortEntry,
+
+    ProtectedLong { qty: u64, avg_price: f64, stop_qty: u64, stop_price: f64, stop_version: u64 }
+        -> ModifyingLongStop on RequestStopMove
+        -> PreReducingLongStop on RequestPartialExit
+        -> ClosingLong on RequestFlatten
+        -> Closed on StopFilled,
+    // ... symmetric Short states ...
+
+    NeedsReconcile { reason: String }
+        -> ProtectedLong on ReconciledLong
+        -> ProtectedShort on ReconciledShort
+        -> Closed on ReconciledFlat,
+
+    Closed -> !,
+
+    * -> NeedsReconcile on BrokerAnomaly,
+}
+```
+
+Because `ModifyingLongStop` and `PreReducingLongStop` are distinct states, **two concurrent mutations on the same campaign are structurally impossible**—no lock booleans needed.
+
+---
+
+## 3. File 3: `order_entry.spec` — Book Invariants & `async effect`
+
+`order_entry.spec` composes `broker.spec` and `book.spec` with book-wide `Map` invariants and typed holes:
+
+```rust
+invariant OrderEntryApp {
+    forall c in campaigns { c.live_stop_qty + c.open_exit_qty <= c.campaign_qty };
+
+    forall b in broker_symbols {
+        sum(c in campaigns where c.symbol == b.symbol => c.live_stop_qty + c.open_exit_qty) <= b.broker_qty
+    };
+
+    count(b in broker_symbols where !(b.subscription is Unsubscribed)) <= max_data_lines;
+}
+
 // Pure math — deterministic, zero I/O
 fn build_entry_plan(symbol: String, is_short: bool, equity: f64, entry: f64, stop: f64, risk_pct: f64)
     -> Result<EntryPlan, String> implement;
@@ -38,29 +107,43 @@ async effect submit_market_entry_with_stop(plan: EntryPlan, idempotency_key: Str
     -> Result<u64, String> implement;
 ```
 
-**Rule of thumb:**
-- Put math, sizing, parsing, and formatting in `fn ... implement;`.
-- Put single atomic I/O calls in `effect` / `async effect ... implement;`.
-- Put anything with multi-step partial failures, cleanup on disconnect, or cross-entity invariants into an `enum` or `system`.
+### What `async effect` Compiles To
+`specc` does not lock you into a specific Rust async runtime (like `tokio` or `smol`). Instead, `async effect` compiles to a method on `pub trait Holes` annotated with a doc comment flagging it as non-blocking/re-entrant—making the concurrency contract explicit for both human reviewers and LLMs:
 
----
-
-## 3. The Human + LLM Iteration Loop
-
-Once your spec is checked and verified:
-
-```bash
-specc check examples/ibkr_order_entry/order_entry.spec
-specc verify examples/ibkr_order_entry/broker.spec
-specc build examples/ibkr_order_entry/order_entry.spec -o src/gen_spec.rs --holes src/holes.rs
+```rust
+pub trait Holes {
+    /// Pure `fn` hole (must not perform external I/O).
+    fn build_entry_plan(&self, symbol: String, is_short: bool, equity: f64, entry: f64, stop: f64, risk_pct: f64) -> Result<EntryPlan, String>;
+    /// External `effect` hole (I/O boundary).
+    fn flush_audit_outbox(&self, event_json: String) -> Result<(), String>;
+    /// External `async effect` hole (non-blocking; other events may interleave while in flight).
+    fn submit_market_entry_with_stop(&self, plan: EntryPlan, idempotency_key: String) -> Result<u64, String>;
+}
 ```
 
-1. **Keep `src/gen_spec.rs` read-only.** Never hand-edit it; tell your LLM never to edit it.
-2. **Let the LLM implement `src/holes.rs` and `src/main.rs`** against the generated types, `transition(...)`, `atomic` methods, and `check_invariants()`.
-3. **When requirements change, edit `.spec` first**, regenerate `src/gen_spec.rs`, run `cargo check`, and hand `rustc`'s exact exhaustiveness/signature errors to the LLM.
+### Driving the Generated System in Rust
 
-The spec stays small enough to hold in your head; `specc` and `rustc` make sure the running program can never drift from it.
+```rust
+// 1. Atomic broker handshake
+broker.begin_connect(Connection::Connecting { attempt: 1 })?;
+broker.complete_handshake(Connection::Connected { session_id: "tws-1".to_string() })?;
+
+// 2. Construct app & validate all Map invariants via check_invariants()
+let mut app = OrderEntryApp::new(FeatureFlag::Enabled, 100, broker, broker_symbols, campaigns, BTreeMap::new(), outbox)?;
+app.check_invariants()?;
+```
 
 ---
 
-[← Back to Summary](SUMMARY.md)
+## 4. The Human + LLM Iteration Loop
+
+1. **Edit `.spec` first**—never ask an LLM to "just add a state" in Rust.
+2. Run `specc check`, `specc verify`, and `specc build app.spec -o src/gen_spec.rs --holes src/holes.rs`.
+3. **Keep `src/gen_spec.rs` read-only.** Let the LLM implement only `src/holes.rs` and the event loop in `src/main.rs`.
+4. Whenever the spec changes, run `cargo check` and hand `rustc`'s exact compiler errors to the LLM.
+
+The spec stays small enough to hold in your head; `specc` and `rustc` guarantee the code can never drift away from it.
+
+---
+
+[← Back to Summary](SUMMARY.md) · [Appendix: The Math & Type Theory →](appendix_math.md)

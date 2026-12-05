@@ -1,28 +1,35 @@
-# Chapter 3: State Machines, Payloads, and Generics
+# Chapter 3: State Machines, Types, and Guards
 
-Now that you've built a working project, let's dig deeper into the core building blocks for modeling domain lifecycles.
+Now that you've built a working project, here is the complete reference for types, state machines, guards, generics, and the Rust API `specc` generates.
 
 ---
 
-## Plain Data (`type`)
+## Built-In Types & Plain Structs (`type`)
 
-Not everything is a state machine. Configuration, quotes, and plans are plain structs:
+`spec-lang` uses Rust's primitive type names directly, plus two shorthand collection types:
+
+| `spec-lang` Type | Generated Rust Type |
+| :--- | :--- |
+| `bool`, `u8`, `u16`, `u32`, `u64`, `usize`, `i64`, `f64`, `String`, `()` | Identical Rust types |
+| `Option<T>`, `Result<T, E>`, `Vec<T>` | Identical Rust types |
+| `Map<K, V>` | `std::collections::BTreeMap<K, V>` |
+| `Set<T>` | `std::collections::BTreeSet<T>` |
+
+Declare plain data structs with `type`:
 
 ```rust
 type OrderRequest {
-    ticker: String,
+    item_id: String,
     qty: u64,
-    limit_price: f64,
+    unit_price: f64,
 }
 ```
-
-`Map<K, V>` and `Set<T>` compile to Rust's `BTreeMap<K, V>` and `BTreeSet<T>`.
 
 ---
 
 ## Terminal States (`-> !`)
 
-When a lifecycle ends permanently—like a `Filled` order, a `Refunded` escrow, or a `Stopped` service—mark it with `-> !`:
+When a lifecycle ends permanently—like a `Committed` transaction or a `Stopped` server—mark it with `-> !`:
 
 ```rust
 enum TwoPhaseCommit {
@@ -39,13 +46,15 @@ enum TwoPhaseCommit {
 }
 ```
 
-`specc check` rejects any outgoing transition from a `-> !` state, and the generated Rust exposes `is_terminal(&self) -> bool`. Once `Committed`, no late webhook or retry can ever abort it.
+- `specc check` rejects any outgoing transition from a `-> !` state.
+- Wildcard transitions (`* -> ...`) never apply to `-> !` states.
+- Generated Rust exposes `is_terminal(&self) -> bool`.
 
 ---
 
-## Guards (`when`) and Move Semantics
+## Guards (`when`) & Valid Operators
 
-When one event branches into multiple states based on current fields, use `when`:
+Guards support standard comparison, boolean, and arithmetic operators over the current state's fields: `==`, `!=`, `<`, `<=`, `>`, `>=`, `&&`, `||`, `!`, `+`, `-`, `*`, `/`, and parentheses.
 
 ```rust
 enum CircuitBreaker {
@@ -63,23 +72,24 @@ enum CircuitBreaker {
 }
 ```
 
-In Rust, `.transition(self, event, next)` **consumes `self` by value**. If you move `cb` into `Open`, Rust's borrow checker makes it a compile error to accidentally keep using the old `Closed` value afterward:
+Because `transition(self, event, next)` **consumes `self` by value**, Rust's borrow checker makes it a compile error to accidentally reuse an old state after transitioning:
 
 ```rust
-let cb = CircuitBreaker::Closed { failures: 4 };
-let opened = cb.transition(
-    CircuitBreakerEvent::Failure,
-    CircuitBreaker::Open { opens_at: 200 },
-)?;
-// `cb` is moved — using it here won't even compile in Rust!
-assert_eq!(opened.state_name(), "Open");
+fn fail_breaker(cb: CircuitBreaker) -> Result<CircuitBreaker, TransitionError> {
+    let opened = cb.transition(
+        CircuitBreakerEvent::Failure,
+        CircuitBreaker::Open { opens_at: 200 },
+    )?;
+    // `cb` was moved; attempting to use `cb` here fails to compile.
+    Ok(opened)
+}
 ```
 
 ---
 
 ## Generic State Machines
 
-Just like Rust's `Option<T>` or `Result<T, E>`, you can parameterize state machines so one verified lifecycle works across any payload:
+Parameterize reusable lifecycles with type variables (no trait bounds needed in `.spec`):
 
 ```rust
 enum Retrying<Req, Res> {
@@ -102,6 +112,19 @@ enum Retrying<Req, Res> {
 }
 ```
 
-You can now instantiate `Retrying<String, u16>` for HTTP webhooks and `Retrying<OrderRequest, String>` for broker orders—sharing the exact same verified retry and dead-letter semantics.
+You instantiate a generic machine inside a `system` (Chapter 4) by supplying concrete type arguments, e.g. `delivery: Retrying<String, u16> = Idle`.
 
-Next: [Chapter 4: Invariants, `is Variant`, and Collection Logic →](04_invariants_and_collections.md)
+---
+
+## Summary of the Generated Rust API (for `enum Foo`)
+
+| Generated Item | Purpose |
+| :--- | :--- |
+| `pub enum Foo { ... }` | Tagged union (`#[derive(Debug, Clone, PartialEq)]`) |
+| `pub enum FooEvent { ... }` | Copyable event tag enum with `.name(self) -> &'static str` |
+| `Foo::state_name(&self) -> &'static str` | Current variant name |
+| `Foo::is_terminal(&self) -> bool` | `true` for `-> !` variants |
+| `Foo::transition(self, event, next) -> Result<Self, TransitionError>` | Enforces legal edge, `when` guard, state & transition invariants |
+| `pub enum TransitionError` | `InvalidTransition { from, event, to }`, `GuardFailed(&'static str)`, `InvariantViolation(&'static str)` |
+
+Next: [Chapter 4: Systems, `specc verify`, and `atomic` Coordination →](04_systems_atomics_and_verification.md)
