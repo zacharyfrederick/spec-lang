@@ -24,7 +24,7 @@ cargo run -- build examples/position.spec -o /tmp/position_gen.rs
 # Verify the generated Rust compiles and passes generated tests
 rustc --edition=2024 --test /tmp/position_gen.rs -o /tmp/position_test && /tmp/position_test
 
-# Run the compiler's own end-to-end test suite
+# Run the compiler's own end-to-end + README golden test suite
 cargo test
 ```
 
@@ -41,11 +41,15 @@ cargo test
 | `invariant` | State, transition (`From -> To`), and `system`-level invariants |
 | `fn` / `effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` |
 
-## Example
+## Complete Example (Golden Test)
 
+The spec below exercises all 8 v1 primitives in one system. It is extracted directly from this README by `tests/compiler_tests.rs`, diffed against the checked-in output in [`tests/golden/readme_example.rs`](tests/golden/readme_example.rs), and compiled + executed with `rustc --test`.
+
+<!-- golden-spec:start -->
 ```rust
-type OrderMeta {
+type AccountConfig {
     ticker: String,
+    max_qty: u64,
 }
 
 enum Position {
@@ -64,8 +68,14 @@ enum Position {
     Closed -> !,
 }
 
-system Account {
-    meta: OrderMeta,
+enum KillSwitch {
+    Armed -> Tripped on Trip,
+    Tripped -> Armed on Reset,
+}
+
+system TradingAccount {
+    config: AccountConfig,
+    kill_switch: KillSwitch = Armed,
     position: Position = Flat,
 }
 
@@ -74,14 +84,27 @@ invariant Position {
         quantity > 0;
     }
 
+    Short {
+        quantity > 0;
+    }
+
     Long -> Long {
         next.stop >= prev.stop;
     }
+
+    Short -> Short {
+        next.stop <= prev.stop;
+    }
+}
+
+invariant TradingAccount {
+    !(kill_switch == Tripped && position != Flat && position != Closed);
 }
 
 fn risk_approved(entry: f64, stop: f64, qty: u64) -> bool implement;
 effect submit_order(ticker: String, qty: u64) -> Result<String, String> implement;
 ```
+<!-- golden-spec:end -->
 
 ## Repository Layout
 
@@ -104,5 +127,7 @@ effect submit_order(ticker: String, qty: u64) -> Result<String, String> implemen
 │   ├── check.rs                 # State-graph & semantic validator
 │   └── codegen.rs               # Rust + guards + systems + Holes trait codegen
 └── tests/
-    └── compiler_tests.rs        # Graph validation & rustc end-to-end tests
+    ├── compiler_tests.rs        # Graph validation, golden diff, and rustc e2e tests
+    └── golden/
+        └── readme_example.rs    # Checked-in compiled output of the README example
 ```
