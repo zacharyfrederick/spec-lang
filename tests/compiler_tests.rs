@@ -721,10 +721,95 @@ fn all_std_modules_check_and_compile() {
     let tmp = std::env::temp_dir().join("spec_lang_std_check");
     fs::create_dir_all(&tmp).unwrap();
 
-    for name in ["resilience", "sync", "flow"] {
+    for name in ["resilience", "sync", "flow", "net", "ops"] {
         let src = repo_file(&format!("std/{}.spec", name));
-        let rust_code = compile_to_rust(&src)
+        let mut rust_code = compile_to_rust(&src)
             .unwrap_or_else(|errs| panic!("std/{}.spec failed:\n{}", name, errs.join("\n")));
+
+        match name {
+            "net" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod std_net_tests {
+    use super::*;
+
+    #[test]
+    fn stream_cursor_rejects_out_of_order_seq() {
+        let c = StreamCursor::Live { seq: 10 };
+        assert_eq!(
+            c.clone().transition(StreamCursorEvent::Message, StreamCursor::Live { seq: 10 }),
+            Err(TransitionError::InvariantViolation("next.seq > prev.seq"))
+        );
+        let next = c
+            .transition(StreamCursorEvent::Message, StreamCursor::Live { seq: 11 })
+            .expect("monotonic seq allowed");
+        assert_eq!(next, StreamCursor::Live { seq: 11 });
+    }
+}
+"#,
+                );
+            }
+            "ops" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod std_ops_tests {
+    use super::*;
+
+    #[test]
+    fn graceful_shutdown_requires_zero_in_flight() {
+        let draining = GracefulShutdown::Draining { in_flight: 2 };
+        assert_eq!(
+            draining.clone().transition(GracefulShutdownEvent::Complete, GracefulShutdown::Stopped),
+            Err(TransitionError::GuardFailed("in_flight == 0"))
+        );
+        let draining = draining
+            .transition(GracefulShutdownEvent::RequestFinished, GracefulShutdown::Draining { in_flight: 0 })
+            .expect("in_flight decreased");
+        let stopped = draining
+            .transition(GracefulShutdownEvent::Complete, GracefulShutdown::Stopped)
+            .expect("zero in_flight can stop");
+        assert!(stopped.is_terminal());
+    }
+}
+"#,
+                );
+            }
+            "sync" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod std_sync_tests {
+    use super::*;
+
+    #[test]
+    fn versioned_cache_rejects_stale_overwrite() {
+        let refreshing: VersionedCache<String> = VersionedCache::Refreshing {
+            value: "v2".to_string(),
+            version: 2,
+        };
+        assert_eq!(
+            refreshing.clone().transition(
+                VersionedCacheEvent::RefreshOk,
+                VersionedCache::Fresh { value: "v1".to_string(), version: 1 },
+            ),
+            Err(TransitionError::InvariantViolation("next.version >= prev.version"))
+        );
+        let fresh = refreshing
+            .transition(
+                VersionedCacheEvent::RefreshOk,
+                VersionedCache::Fresh { value: "v3".to_string(), version: 3 },
+            )
+            .expect("newer version allowed");
+        assert_eq!(fresh.state_name(), "Fresh");
+    }
+}
+"#,
+                );
+            }
+            _ => {}
+        }
 
         let rs_path = tmp.join(format!("std_{}.rs", name));
         let bin_path = tmp.join(format!("std_{}_test", name));
@@ -739,6 +824,11 @@ fn all_std_modules_check_and_compile() {
             .status()
             .expect("failed to invoke rustc");
         assert!(status.success(), "rustc failed on std/{}.spec", name);
+
+        let run = Command::new(&bin_path)
+            .status()
+            .expect("failed to run std test binary");
+        assert!(run.success(), "std/{}.spec behavioral tests failed", name);
     }
 }
 

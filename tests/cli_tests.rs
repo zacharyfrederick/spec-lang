@@ -28,7 +28,12 @@ fn cli_help_version_and_std() {
     assert!(out.contains("std::resilience"));
     assert!(out.contains("TokenBucket"));
     assert!(out.contains("std::sync"));
+    assert!(out.contains("VersionedCache"));
     assert!(out.contains("std::flow"));
+    assert!(out.contains("std::net"));
+    assert!(out.contains("StreamCursor"));
+    assert!(out.contains("std::ops"));
+    assert!(out.contains("GracefulShutdown"));
 
     let std_show = specc().args(["std", "resilience"]).output().unwrap();
     assert!(std_show.status.success());

@@ -42,6 +42,42 @@ enum Outbox<Msg> {
         -> Pending on ManualReplay,
 }
 
+enum VersionedCache<T> {
+    Empty
+        -> Loading on Fetch,
+
+    Loading
+        -> Fresh on LoadOk
+        -> Empty on LoadErr,
+
+    Fresh { value: T, version: u64 }
+        -> Refreshing on Refresh
+        -> Empty on Evict,
+
+    Refreshing { value: T, version: u64 }
+        -> Fresh on RefreshOk
+        -> Fresh on RefreshErr,
+}
+
+enum TwoPhaseCommit {
+    Init
+        -> Prepared on Prepare
+        -> Aborted on Abort,
+
+    Prepared
+        -> Committed on Commit
+        -> Aborted on Abort,
+
+    Committed -> !,
+    Aborted -> !,
+}
+
+invariant VersionedCache {
+    Refreshing -> Fresh {
+        next.version >= prev.version;
+    }
+}
+
 invariant Lease {
     Held {
         ttl_ms > 0;

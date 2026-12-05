@@ -8,8 +8,10 @@ use crate::parser;
 const STD_RESILIENCE: &str = include_str!("../std/resilience.spec");
 const STD_SYNC: &str = include_str!("../std/sync.spec");
 const STD_FLOW: &str = include_str!("../std/flow.spec");
+const STD_NET: &str = include_str!("../std/net.spec");
+const STD_OPS: &str = include_str!("../std/ops.spec");
 
-pub const STD_MODULES: &[&str] = &["resilience", "sync", "flow"];
+pub const STD_MODULES: &[&str] = &["resilience", "sync", "flow", "net", "ops"];
 
 #[derive(Debug, Clone)]
 pub struct LoadedPackage {
@@ -23,6 +25,8 @@ pub fn std_module_source(name: &str) -> Option<&'static str> {
         "resilience" => Some(STD_RESILIENCE),
         "sync" => Some(STD_SYNC),
         "flow" => Some(STD_FLOW),
+        "net" => Some(STD_NET),
+        "ops" => Some(STD_OPS),
         _ => None,
     }
 }
@@ -102,8 +106,15 @@ fn resolve_module_source(
         let mod_name = &path[1];
         let src = std_module_source(mod_name).ok_or_else(|| {
             vec![format!(
-                "{}:{}: unknown std module '{}' (available: std::resilience, std::sync, std::flow)",
-                u.span.line, u.span.col, mod_name
+                "{}:{}: unknown std module '{}' (available: {})",
+                u.span.line,
+                u.span.col,
+                mod_name,
+                STD_MODULES
+                    .iter()
+                    .map(|m| format!("std::{}", m))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )]
         })?;
         return Ok((src.to_string(), None));

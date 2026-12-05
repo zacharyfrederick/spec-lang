@@ -51,15 +51,19 @@ specc std resilience
 
 ## Standard Library (`std`)
 
-`specc` bundles three verified standard library modules directly into the compiler binary:
+`specc` bundles five verified standard library modules directly into the compiler binary:
 
 - **`std::resilience`** — `Retrying<Req, Res>`, `CircuitBreaker`, `TokenBucket`, `Bulkhead`
-- **`std::sync`** — `Lease` (monotonic fencing tokens), `Idempotency<Res>`, `Outbox<Msg>`
+- **`std::sync`** — `Lease` (monotonic fencing tokens), `Idempotency<Res>`, `Outbox<Msg>`, `VersionedCache<T>`, `TwoPhaseCommit`
 - **`std::flow`** — `Approval<Action>`, `SagaStep<Out>`, `Job<In, Out>`
+- **`std::net`** — `Connection`, `StreamCursor` (strictly monotonic sequence numbers)
+- **`std::ops`** — `GracefulShutdown` (drains to `in_flight == 0`), `FeatureFlag`
 
 ```rust
 use std::resilience::{CircuitBreaker, TokenBucket, Bulkhead};
-use std::sync::Idempotency;
+use std::net::{Connection, StreamCursor};
+use std::ops::GracefulShutdown;
+use std::sync::{Idempotency, VersionedCache};
 ```
 
 ## Complete Example (Golden Test)
@@ -138,8 +142,10 @@ See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world
 │   └── compiler.spec            # Self-hosting spec of the compiler itself
 ├── std/                         # Embedded standard library (.spec modules)
 │   ├── resilience.spec          # Retrying, CircuitBreaker, TokenBucket, Bulkhead
-│   ├── sync.spec                # Lease, Idempotency, Outbox
-│   └── flow.spec                # Approval, SagaStep, Job
+│   ├── sync.spec                # Lease, Idempotency, Outbox, VersionedCache, TwoPhaseCommit
+│   ├── flow.spec                # Approval, SagaStep, Job
+│   ├── net.spec                 # Connection, StreamCursor
+│   └── ops.spec                 # GracefulShutdown, FeatureFlag
 ├── examples/                    # 11 end-to-end tested .spec programs
 ├── src/
 │   ├── main.rs                  # CLI (`specc check` / `specc build`)
