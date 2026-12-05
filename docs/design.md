@@ -8,11 +8,10 @@ Rather than writing prose prompts and auditing sprawling imperative diffs, a dev
 
 - **`type`** — What things are
 - **`enum`** — What states they take (with per-state payloads)
-- **`->` / `on` / `when` / `after`** — What transitions are legal and what triggers them
-- **`system` / `rule`** — How independent state machines compose and coordinate
-- **`invariant`** — What must always be true (both per-state and across transitions like `Long -> Long { next.stop >= prev.stop; }`)
-- **`effect`** — Where the system touches the outside world
-- **`implement;`** — Typed holes where an LLM (or human) fills in leaf logic without touching the state machine
+- **`->` / `-> !` / `on` / `when`** — What transitions are legal, what triggers them, and what guards permit them
+- **`system`** — How independent state machines compose
+- **`invariant`** — What must always be true (per-state, across transitions like `Long -> Long { next.stop >= prev.stop; }`, and across a `system`)
+- **`fn` / `effect` + `implement;`** — Pure vs. I/O typed holes where an LLM (or human) fills in leaf logic without touching the state machine
 
 ---
 
@@ -37,14 +36,13 @@ Rather than writing prose prompts and auditing sprawling imperative diffs, a dev
 
 1. **Distributed failures & retries:** Never hide retries or sagas behind a magic arrow. Decompose them into explicit, reusable generic state machines (like `Retrying<Req, Res>` or `PendingClose`).
 2. **Interleaving explosion:** Composing many small machines creates large event interleavings. A machine-readable IR is the prerequisite to model-checking those interleavings (e.g., via `stateright`).
-3. **Live state migrations:** Persisted state machines (`@persist`) eventually need schema versioning (`Order@v1 -> Order@v2`) for in-flight rows.
+3. **Live state migrations:** Persisted state machines eventually need schema versioning (`Order@v1 -> Order@v2`) for in-flight rows.
 4. **Not everything is a state machine:** Relational queries, vectorized math, and visual layout naturally belong behind `implement;` holes.
 
 ---
 
 ## Roadmap
 
-- **v0 (implemented here):** Zero-dependency Rust transpiler (`specc`) supporting `type`, `enum`, transitions (`->`, `on`, `when`, `after`, terminal `-> !`), `system`, `rule`, `invariant`, `fn`/`effect` `implement;` holes, topology annotations, static graph validation, Rust codegen (`enum` + `Event` + `apply` + `trait Holes` + generated tests).
-- **v1:** Generic/parameterized state machine monomorphization (`Retrying<Req, Res>`), `stateright` BFS model-checking codegen for finite invariants, and a `specc fill` CLI loop that synthesizes `todo!()` holes via an LLM and validates them with `cargo test`.
-- **v2:** `@persist` SQLite/Postgres state snapshotting, audit event logs, and deterministic replay harnesses.
-- **v3:** `@server` / `@client` / `@remote` / `@replicate` transport & WASM bindings.
+- **v1 (implemented here):** Zero-dependency Rust transpiler (`specc`) with 8 fully compiled primitives: `type`, `enum`, `->` / `-> !`, `on`, `when` guards, `system` structs, state/transition/system `invariant`s, and `fn`/`effect` `implement;` holes (`pub trait Holes`).
+- **v2:** `stateright` BFS model-checking codegen for finite invariants (catching bugs like uncoordinated `Intersection` timers statically), `after <dur>` timer runtime integration, cross-machine `rule` dispatch, and a `specc fill` CLI loop for synthesizing `todo!()` holes.
+- **v3:** `@persist` SQLite/Postgres state snapshotting, audit event logs, deterministic replay harnesses, and `@server` / `@client` / `@remote` / `@replicate` transport & WASM bindings.

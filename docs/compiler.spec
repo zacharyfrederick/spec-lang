@@ -5,14 +5,12 @@ type Ir {
     systems: Map<Name, SystemDef>,
     effects: Map<Name, EffectSig>,
     holes: Map<HoleId, HoleSpec>,
-    envs: Map<Name, EnvBinding>,
 }
 
 type HoleSpec {
     id: HoleId,
     signature: FnSig,
     allowed_io: Set<EffectSig>,
-    target: Location,
     invariants: Vec<InvariantId>,
 }
 
@@ -26,8 +24,8 @@ enum HoleJob {
 
     Checking { spec: HoleSpec, code: Code, attempt: u8 }
         -> Verified on ChecksPassed
-        -> Synthesizing on ChecksFailed when attempt < MAX_ATTEMPTS
-        -> NeedsHuman on ChecksFailed when attempt >= MAX_ATTEMPTS,
+        -> Synthesizing on ChecksFailed when attempt < 5
+        -> NeedsHuman on ChecksFailed when attempt >= 5,
 
     Verified { spec: HoleSpec, code: Code }
         -> Unfilled on SpecChanged,
@@ -36,8 +34,6 @@ enum HoleJob {
         -> Checking on HumanOverride,
 }
 
-@server
-@persist
 enum Build {
     Idle
         -> Parsing on Compile,
@@ -78,27 +74,12 @@ enum Build {
 system SpecCompiler {
     build: Build = Idle,
     holes: Map<HoleId, HoleJob>,
-    env: Environment,
-}
-
-rule SpecCompiler {
-    build enters Parsing => parse;
-    build enters Checking => check_semantics_and_topology;
-    build enters Verifying => model_check;
-    build enters Scaffolding => codegen_rust_and_tests;
-    build enters FillingHoles => start_unfilled_holes;
-    build enters FinalTesting => run_full_suite;
-}
-
-invariant SpecCompiler {
-    build == Built => all_holes_verified;
-    env == Production => no_unverified_invariants;
 }
 
 fn parse(source: SourceTree) -> Result<Ast, Vec<Diagnostic>> implement;
-fn check_semantics_and_topology(ast: Ast) -> Result<Ir, Vec<Diagnostic>> implement;
+fn check_semantics(ast: Ast) -> Result<Ir, Vec<Diagnostic>> implement;
 fn model_check(ir: Ir) -> Result<ProofReport, Trace> implement;
-fn codegen_rust_and_tests(ir: Ir) -> Scaffold implement;
+fn codegen_rust(ir: Ir) -> Scaffold implement;
 fn slice_ir(ir: Ir, id: HoleId) -> IrSlice implement;
 
 effect llm_synthesize(spec: HoleSpec, ctx: IrSlice, feedback: Option<Diagnostic>) -> Result<Code, Error> implement;

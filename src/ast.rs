@@ -1,16 +1,9 @@
-/// AST & Intermediate Representation for spec-lang.
+/// AST & Intermediate Representation for spec-lang v1.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Span {
     pub line: usize,
     pub col: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Annotation {
-    pub name: String,
-    pub args: Vec<String>,
-    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,7 +16,6 @@ pub enum Item {
     Type(TypeDef),
     Enum(EnumDef),
     System(SystemDef),
-    Rule(RuleDef),
     Invariant(InvariantDef),
     Hole(HoleDef),
 }
@@ -36,7 +28,6 @@ pub struct Field {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypeDef {
-    pub annotations: Vec<Annotation>,
     pub name: String,
     pub fields: Vec<Field>,
     pub span: Span,
@@ -44,7 +35,6 @@ pub struct TypeDef {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnumDef {
-    pub annotations: Vec<Annotation>,
     pub name: String,
     pub type_params: Vec<String>,
     pub variants: Vec<VariantDef>,
@@ -63,21 +53,13 @@ pub struct VariantDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Transition {
     pub target: String,
-    pub trigger: Trigger,
+    pub event: String,
     pub guard: Option<String>,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Trigger {
-    Event(String),
-    After(String),
-    When(String),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SystemDef {
-    pub annotations: Vec<Annotation>,
     pub name: String,
     pub fields: Vec<SystemField>,
     pub span: Span,
@@ -88,20 +70,6 @@ pub struct SystemField {
     pub name: String,
     pub ty: String,
     pub initial: Option<String>,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuleDef {
-    pub target: String,
-    pub clauses: Vec<RuleClause>,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RuleClause {
-    pub condition: String,
-    pub action: String,
     pub span: Span,
 }
 
@@ -139,7 +107,6 @@ pub enum HoleKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoleDef {
-    pub annotations: Vec<Annotation>,
     pub kind: HoleKind,
     pub name: String,
     pub params: Vec<Field>,

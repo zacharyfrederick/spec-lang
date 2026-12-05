@@ -1,7 +1,5 @@
 // Production-style order execution with broker acks, partial fills, cancel race, and kill switch.
 
-@server
-@persist
 enum Order {
     PendingRisk { ticker: String, qty: u64, limit: f64, stop: f64 }
         -> Submitting on RiskApproved
@@ -10,7 +8,7 @@ enum Order {
     Submitting { qty: u64 }
         -> Working on BrokerAck
         -> Rejected on BrokerReject
-        -> Unknown after 5s,
+        -> Unknown on AckTimeout,
 
     Working { broker_id: String, filled: u64, remaining: u64 }
         -> Working on PartialFill
@@ -31,7 +29,6 @@ enum Order {
     Rejected { reason: String } -> !,
 }
 
-@server
 enum KillSwitch {
     Armed -> Tripped on Trip,
     Tripped -> Armed on ManualReset,
@@ -39,11 +36,7 @@ enum KillSwitch {
 
 system ExecutionEngine {
     kill_switch: KillSwitch = Armed,
-    order: Order = PendingRisk,
-}
-
-rule ExecutionEngine {
-    kill_switch enters Tripped => cancel_working_orders;
+    order: Order,
 }
 
 invariant Order {

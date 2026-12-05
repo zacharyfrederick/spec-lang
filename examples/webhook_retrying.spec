@@ -1,4 +1,4 @@
-// Generic retrying state machine composed into a persisted webhook delivery system.
+// Generic retrying state machine composed into a webhook delivery system.
 
 enum Retrying<Req, Res> {
     Idle
@@ -6,12 +6,12 @@ enum Retrying<Req, Res> {
 
     InFlight { req: Req, attempt: u8 }
         -> Succeeded on Ok
-        -> Waiting on TransientErr when attempt < MAX_RETRIES
+        -> Waiting on TransientErr when attempt < 3
         -> DeadLetter on FatalErr
-        -> DeadLetter on TransientErr when attempt >= MAX_RETRIES,
+        -> DeadLetter on TransientErr when attempt >= 3,
 
     Waiting { req: Req, attempt: u8, retry_at: u64 }
-        -> InFlight when now >= retry_at,
+        -> InFlight on RetryDue,
 
     Succeeded { res: Res } -> !,
 
@@ -19,21 +19,9 @@ enum Retrying<Req, Res> {
         -> InFlight on ManualReplay,
 }
 
-@server
-@persist
 system WebhookDelivery {
     idempotency_key: String,
     delivery: Retrying<String, u16> = Idle,
-}
-
-rule WebhookDelivery {
-    delivery enters InFlight => send_http;
-}
-
-invariant WebhookDelivery {
-    InFlight -> Waiting {
-        next.retry_at > 0;
-    }
 }
 
 effect send_http(key: String, payload: String) -> Result<u16, String> implement;

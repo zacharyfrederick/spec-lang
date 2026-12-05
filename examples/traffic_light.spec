@@ -1,9 +1,9 @@
-// Traffic light timers + intersection safety invariant.
+// Traffic lights composed into an intersection with a cross-machine safety invariant.
 
 enum TrafficLight {
-    Red    -> Green  after 30s,
-    Green  -> Yellow after 30s,
-    Yellow -> Red    after 5s,
+    Red    -> Green  on TimerElapsed,
+    Green  -> Yellow on TimerElapsed,
+    Yellow -> Red    on TimerElapsed,
 }
 
 system Intersection {

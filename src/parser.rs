@@ -79,21 +79,18 @@ impl Parser {
     fn parse_file(&mut self) -> Result<SpecFile, String> {
         let mut items = Vec::new();
         while !self.at_eof() {
-            let annotations = self.parse_annotations()?;
             if self.is_ident("type") {
-                items.push(Item::Type(self.parse_type(annotations)?));
+                items.push(Item::Type(self.parse_type()?));
             } else if self.is_ident("enum") {
-                items.push(Item::Enum(self.parse_enum(annotations)?));
+                items.push(Item::Enum(self.parse_enum()?));
             } else if self.is_ident("system") {
-                items.push(Item::System(self.parse_system(annotations)?));
-            } else if self.is_ident("rule") {
-                items.push(Item::Rule(self.parse_rule()?));
+                items.push(Item::System(self.parse_system()?));
             } else if self.is_ident("invariant") {
                 items.push(Item::Invariant(self.parse_invariant()?));
             } else if self.is_ident("fn") {
-                items.push(Item::Hole(self.parse_hole(annotations, HoleKind::PureFn)?));
+                items.push(Item::Hole(self.parse_hole(HoleKind::PureFn)?));
             } else if self.is_ident("effect") {
-                items.push(Item::Hole(self.parse_hole(annotations, HoleKind::Effect)?));
+                items.push(Item::Hole(self.parse_hole(HoleKind::Effect)?));
             } else {
                 let tok = self.peek();
                 return Err(format!(
@@ -105,34 +102,7 @@ impl Parser {
         Ok(SpecFile { items })
     }
 
-    fn parse_annotations(&mut self) -> Result<Vec<Annotation>, String> {
-        let mut anns = Vec::new();
-        while self.peek().kind == TokenKind::At {
-            let at = self.bump();
-            let (name, _) = self.expect_ident()?;
-            let mut args = Vec::new();
-            if self.peek().kind == TokenKind::LParen {
-                self.bump();
-                while self.peek().kind != TokenKind::RParen && !self.at_eof() {
-                    let (arg, _) = self.expect_ident()?;
-                    args.push(arg);
-                    if self.peek().kind == TokenKind::Comma {
-                        self.bump();
-                    }
-                }
-                self.expect_kind(TokenKind::RParen)?;
-            }
-            anns.push(Annotation {
-                name,
-                args,
-                span: at.span,
-            });
-        }
-        Ok(anns)
-    }
-
     fn parse_type_expr(&mut self) -> Result<String, String> {
-        // Supports (), Foo, Vec<Bar>, Map<K, V>, Result<T, E>, Option<T>
         if self.peek().kind == TokenKind::LParen {
             self.bump();
             self.expect_kind(TokenKind::RParen)?;
@@ -171,19 +141,14 @@ impl Parser {
         Ok(fields)
     }
 
-    fn parse_type(&mut self, annotations: Vec<Annotation>) -> Result<TypeDef, String> {
+    fn parse_type(&mut self) -> Result<TypeDef, String> {
         let span = self.expect_kw("type")?;
         let (name, _) = self.expect_ident()?;
         let fields = self.parse_fields_braced()?;
-        Ok(TypeDef {
-            annotations,
-            name,
-            fields,
-            span,
-        })
+        Ok(TypeDef { name, fields, span })
     }
 
-    fn parse_enum(&mut self, annotations: Vec<Annotation>) -> Result<EnumDef, String> {
+    fn parse_enum(&mut self) -> Result<EnumDef, String> {
         let span = self.expect_kw("enum")?;
         let (name, _) = self.expect_ident()?;
         let mut type_params = Vec::new();
@@ -208,7 +173,6 @@ impl Parser {
         }
         self.expect_kind(TokenKind::RBrace)?;
         Ok(EnumDef {
-            annotations,
             name,
             type_params,
             variants,
@@ -235,33 +199,17 @@ impl Parser {
                 continue;
             }
             let (target, _) = self.expect_ident()?;
-            let mut guard = None;
-            let trigger = if self.is_ident("on") {
+            self.expect_kw("on")?;
+            let (event, _) = self.expect_ident()?;
+            let guard = if self.is_ident("when") {
                 self.bump();
-                let (ev, _) = self.expect_ident()?;
-                if self.is_ident("when") {
-                    self.bump();
-                    guard = Some(self.read_expr_until_transition_boundary());
-                }
-                Trigger::Event(ev)
-            } else if self.is_ident("after") {
-                self.bump();
-                let dur = self.bump().lexeme;
-                Trigger::After(dur)
-            } else if self.is_ident("when") {
-                self.bump();
-                let cond = self.read_expr_until_transition_boundary();
-                Trigger::When(cond)
+                Some(self.read_expr_until_transition_boundary())
             } else {
-                let tok = self.peek();
-                return Err(format!(
-                    "Expected 'on', 'after', or 'when' after '-> {}', found '{}' at {}:{}",
-                    target, tok.lexeme, tok.span.line, tok.span.col
-                ));
+                None
             };
             transitions.push(Transition {
                 target,
-                trigger,
+                event,
                 guard,
                 span: arrow.span,
             });
@@ -298,7 +246,7 @@ impl Parser {
         Ok(format_expr_tokens(&parts))
     }
 
-    fn parse_system(&mut self, annotations: Vec<Annotation>) -> Result<SystemDef, String> {
+    fn parse_system(&mut self) -> Result<SystemDef, String> {
         let span = self.expect_kw("system")?;
         let (name, _) = self.expect_ident()?;
         self.expect_kind(TokenKind::LBrace)?;
@@ -325,39 +273,7 @@ impl Parser {
             }
         }
         self.expect_kind(TokenKind::RBrace)?;
-        Ok(SystemDef {
-            annotations,
-            name,
-            fields,
-            span,
-        })
-    }
-
-    fn parse_rule(&mut self) -> Result<RuleDef, String> {
-        let span = self.expect_kw("rule")?;
-        let (target, _) = self.expect_ident()?;
-        self.expect_kind(TokenKind::LBrace)?;
-        let mut clauses = Vec::new();
-        while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
-            let cspan = self.peek().span.clone();
-            let mut cond_parts = Vec::new();
-            while !self.at_eof() && self.peek().kind != TokenKind::FatArrow {
-                cond_parts.push(self.bump().lexeme);
-            }
-            self.expect_kind(TokenKind::FatArrow)?;
-            let action = self.read_expr_until_semi()?;
-            clauses.push(RuleClause {
-                condition: format_expr_tokens(&cond_parts),
-                action,
-                span: cspan,
-            });
-        }
-        self.expect_kind(TokenKind::RBrace)?;
-        Ok(RuleDef {
-            target,
-            clauses,
-            span,
-        })
+        Ok(SystemDef { name, fields, span })
     }
 
     fn parse_invariant(&mut self) -> Result<InvariantDef, String> {
@@ -367,7 +283,6 @@ impl Parser {
         let mut clauses = Vec::new();
         while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
             let cspan = self.peek().span.clone();
-            // Case 1: `From -> To { expr; ... }`
             if matches!(self.peek().kind, TokenKind::Ident(_))
                 && self.peek_n(1).kind == TokenKind::Arrow
             {
@@ -381,7 +296,6 @@ impl Parser {
                     exprs,
                     span: cspan,
                 });
-            // Case 2: `State { expr; ... }`
             } else if matches!(self.peek().kind, TokenKind::Ident(_))
                 && self.peek_n(1).kind == TokenKind::LBrace
             {
@@ -392,7 +306,6 @@ impl Parser {
                     exprs,
                     span: cspan,
                 });
-            // Case 3: Global expression `expr;`
             } else {
                 let expr = self.read_expr_until_semi()?;
                 clauses.push(InvariantClause::Global { expr, span: cspan });
@@ -416,11 +329,7 @@ impl Parser {
         Ok(exprs)
     }
 
-    fn parse_hole(
-        &mut self,
-        annotations: Vec<Annotation>,
-        kind: HoleKind,
-    ) -> Result<HoleDef, String> {
+    fn parse_hole(&mut self, kind: HoleKind) -> Result<HoleDef, String> {
         let span = match kind {
             HoleKind::PureFn => self.expect_kw("fn")?,
             HoleKind::Effect => self.expect_kw("effect")?,
@@ -447,7 +356,6 @@ impl Parser {
         self.expect_kw("implement")?;
         self.expect_kind(TokenKind::Semi)?;
         Ok(HoleDef {
-            annotations,
             kind,
             name,
             params,

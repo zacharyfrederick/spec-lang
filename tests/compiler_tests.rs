@@ -68,8 +68,8 @@ fn rejects_outgoing_transition_from_terminal_state() {
 fn rejects_invariant_for_nonexistent_transition() {
     let src = r#"
         enum Light {
-            Red -> Green after 30s,
-            Green -> Red after 30s,
+            Red -> Green on Tick,
+            Green -> Red on Tick,
         }
         invariant Light {
             Red -> Red { true; }
@@ -82,11 +82,10 @@ fn rejects_invariant_for_nonexistent_transition() {
 }
 
 #[test]
-fn generated_examples_compile_and_enforce_invariants() {
-    let tmp = std::env::temp_dir().join("spec_lang_e2e");
+fn generated_examples_compile_and_enforce_guards_and_invariants() {
+    let tmp = std::env::temp_dir().join("spec_lang_e2e_v1");
     fs::create_dir_all(&tmp).unwrap();
 
-    // 1. Verify all 5 concrete example specs compile with rustc --test and pass
     for (name, rel) in [
         ("position", "examples/position.spec"),
         ("traffic_light", "examples/traffic_light.spec"),
@@ -97,23 +96,22 @@ fn generated_examples_compile_and_enforce_invariants() {
         let src = repo_file(rel);
         let mut rust_code = compile_to_rust(&src).unwrap();
 
-        if name == "position" {
-            rust_code.push_str(
-                r#"
+        match name {
+            "position" => {
+                rust_code.push_str(
+                    r#"
 #[cfg(test)]
 mod behavioral_tests {
     use super::*;
 
     #[test]
     fn enforces_stop_monotonicity_and_quantity_invariant() {
-        // Zero quantity violates state invariant
         let bad_qty = Position::Flat.transition(
             PositionEvent::Buy,
             Position::Long { entry: 100.0, quantity: 0, stop: 95.0 },
         );
         assert_eq!(bad_qty, Err(TransitionError::InvariantViolation("quantity > 0")));
 
-        // Valid entry
         let pos = Position::Flat
             .transition(
                 PositionEvent::Buy,
@@ -121,7 +119,6 @@ mod behavioral_tests {
             )
             .expect("valid buy");
 
-        // Raising stop succeeds
         let pos = pos
             .transition(
                 PositionEvent::RaiseStop,
@@ -129,7 +126,6 @@ mod behavioral_tests {
             )
             .expect("raising stop allowed");
 
-        // Widening stop is rejected by compiled transition invariant
         let widened = pos.clone().transition(
             PositionEvent::RaiseStop,
             Position::Long { entry: 100.0, quantity: 10, stop: 90.0 },
@@ -139,7 +135,6 @@ mod behavioral_tests {
             Err(TransitionError::InvariantViolation("next.stop >= prev.stop"))
         );
 
-        // Closing returns to Flat
         let flat = pos
             .transition(PositionEvent::Close, Position::Flat)
             .expect("close allowed");
@@ -147,7 +142,86 @@ mod behavioral_tests {
     }
 }
 "#,
-            );
+                );
+            }
+            "traffic_light" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_system_intersection_invariant() {
+        let mut intersection = Intersection::new().expect("Red + Green is safe");
+        assert_eq!(intersection.check_invariants(), Ok(()));
+
+        // Both directions green violates the cross-machine system invariant
+        intersection.north_south = intersection
+            .north_south
+            .transition(TrafficLightEvent::TimerElapsed, TrafficLight::Green)
+            .expect("individual light transition is valid");
+
+        assert_eq!(
+            intersection.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "!(north_south == Green && east_west == Green)"
+            ))
+        );
+    }
+}
+"#,
+                );
+            }
+            "ingestion_pipeline" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_when_guards_on_circuit_breaker() {
+        let cb = CircuitBreaker::Closed { failures: 2 };
+
+        // Opening prematurely fails the `failures >= 4` guard
+        let too_early = cb.clone().transition(
+            CircuitBreakerEvent::Failure,
+            CircuitBreaker::Open { opens_at: 100 },
+        );
+        assert_eq!(too_early, Err(TransitionError::GuardFailed("failures >= 4")));
+
+        // Staying Closed while failures < 4 succeeds
+        let cb = cb
+            .transition(
+                CircuitBreakerEvent::Failure,
+                CircuitBreaker::Closed { failures: 3 },
+            )
+            .expect("failures < 4 allowed");
+
+        // At failures == 4, staying Closed fails `failures < 4`, while Opening succeeds
+        let cb4 = CircuitBreaker::Closed { failures: 4 };
+        assert_eq!(
+            cb4.clone().transition(
+                CircuitBreakerEvent::Failure,
+                CircuitBreaker::Closed { failures: 5 },
+            ),
+            Err(TransitionError::GuardFailed("failures < 4"))
+        );
+        let opened = cb4
+            .transition(
+                CircuitBreakerEvent::Failure,
+                CircuitBreaker::Open { opens_at: 200 },
+            )
+            .expect("failures >= 4 opens breaker");
+        assert_eq!(opened, CircuitBreaker::Open { opens_at: 200 });
+        assert_eq!(cb, CircuitBreaker::Closed { failures: 3 });
+    }
+}
+"#,
+                );
+            }
+            _ => {}
         }
 
         let rs_path = tmp.join(format!("{}.rs", name));

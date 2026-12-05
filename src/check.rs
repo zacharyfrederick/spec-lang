@@ -17,7 +17,6 @@ impl std::fmt::Display for Diagnostic {
 pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
     let mut diags = Vec::new();
 
-    // Index enums and systems
     let mut enums: HashMap<&str, &EnumDef> = HashMap::new();
     let mut systems: HashMap<&str, &SystemDef> = HashMap::new();
 
@@ -43,12 +42,10 @@ pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
         }
     }
 
-    // 1. Validate each enum state machine
     for e in enums.values() {
         check_enum(e, &mut diags);
     }
 
-    // 2. Validate systems (initial states must exist on referenced enum machines)
     for s in systems.values() {
         for field in &s.fields {
             if let Some(init) = &field.initial {
@@ -69,19 +66,6 @@ pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
         }
     }
 
-    // 3. Validate rules
-    for item in &file.items {
-        if let Item::Rule(r) = item {
-            if !systems.contains_key(r.target.as_str()) && !enums.contains_key(r.target.as_str()) {
-                diags.push(Diagnostic {
-                    message: format!("Rule targets unknown system or enum '{}'", r.target),
-                    span: r.span.clone(),
-                });
-            }
-        }
-    }
-
-    // 4. Validate invariants
     for item in &file.items {
         if let Item::Invariant(inv) = item {
             if let Some(e) = enums.get(inv.target.as_str()) {
@@ -142,21 +126,18 @@ fn check_enum(e: &EnumDef, diags: &mut Vec<Diagnostic>) {
                     .push(t.target.as_str());
             }
 
-            if let Trigger::Event(ev) = &t.trigger {
-                if t.guard.is_none() && !unguarded_events.insert(ev.as_str()) {
-                    diags.push(Diagnostic {
-                        message: format!(
-                            "Duplicate unguarded event '{}' on '{}::{}'",
-                            ev, e.name, v.name
-                        ),
-                        span: t.span.clone(),
-                    });
-                }
+            if t.guard.is_none() && !unguarded_events.insert(t.event.as_str()) {
+                diags.push(Diagnostic {
+                    message: format!(
+                        "Duplicate unguarded event '{}' on '{}::{}'",
+                        t.event, e.name, v.name
+                    ),
+                    span: t.span.clone(),
+                });
             }
         }
     }
 
-    // Reachability BFS from the first declared state
     if let Some(initial) = e.variants.first() {
         let mut visited = HashSet::new();
         let mut queue = VecDeque::new();

@@ -1,13 +1,15 @@
 # spec-lang
 
-A compact, Rust-like specification language and zero-dependency v0 compiler (`specc`) for expressing system behavior through **state machines, transition invariants, cross-machine rules, and typed `implement;` holes**.
+A compact, Rust-like specification language and zero-dependency v1 compiler (`specc`) for expressing system behavior through **state machines, guards, invariants, composed systems, and typed `implement;` holes**.
+
+Every primitive listed in this README is parsed, graph-checked, and compiled to standalone Rust.
 
 ## Why
 
 Instead of prompting an LLM with ambiguous prose and reviewing thousands of lines of imperative code:
 
-1. **Humans own the spec** — states, allowed transitions, invariants, authority boundaries, and side-effect signatures.
-2. **The compiler (`specc`) checks the graph and generates Rust** — real tagged `enum`s, an `Event` enum, a consuming `apply(self, event)` transition engine with runtime invariant checks, and a `Holes` trait for every `implement;` declaration.
+1. **Humans own the spec** — states, legal transitions, guards, invariants, and side-effect signatures.
+2. **The compiler (`specc`) checks the graph and generates Rust** — real tagged `enum`s, an `Event` enum, a consuming `transition(self, event, next)` engine with compiled `when` guards and runtime invariant checks, `system` structs with `check_invariants()`, and a `Holes` trait for every `implement;` declaration.
 3. **LLMs fill only the typed holes** — implementing the generated `Holes` trait in a separate file, physically unable to bypass the state machine or mutate private state.
 
 ## Quickstart
@@ -20,85 +22,87 @@ cargo run -- check examples/position.spec
 cargo run -- build examples/position.spec -o /tmp/position_gen.rs
 
 # Verify the generated Rust compiles and passes generated tests
-rustc --test /tmp/position_gen.rs -o /tmp/position_test && /tmp/position_test
+rustc --edition=2024 --test /tmp/position_gen.rs -o /tmp/position_test && /tmp/position_test
 
-# Run the compiler's own unit & integration test suite
+# Run the compiler's own end-to-end test suite
 cargo test
+```
+
+## Primitives (v1 — 100% compiled)
+
+| Primitive | Role |
+| :--- | :--- |
+| `type` | Domain data structures (`pub struct`) |
+| `enum` | State machines with per-state typed payloads (`pub enum` + `Event` + `transition()`) |
+| `->` / `-> !` | Allowed state transitions and terminal states (`is_terminal()`) |
+| `on` | Event that triggers a transition |
+| `when` | Guard condition compiled into `transition()` |
+| `system` | Struct composing multiple machines with initial states (`new()` + `check_invariants()`) |
+| `invariant` | State, transition (`From -> To`), and `system`-level invariants |
+| `fn` / `effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` |
+
+## Example
+
+```rust
+type OrderMeta {
+    ticker: String,
+}
+
+enum Position {
+    Flat
+        -> Long on Buy
+        -> Short on Sell,
+
+    Long { entry: f64, quantity: u64, stop: f64 }
+        -> Long on RaiseStop when quantity > 0
+        -> Closed on Close,
+
+    Short { entry: f64, quantity: u64, stop: f64 }
+        -> Short on LowerStop when quantity > 0
+        -> Closed on Close,
+
+    Closed -> !,
+}
+
+system Account {
+    meta: OrderMeta,
+    position: Position = Flat,
+}
+
+invariant Position {
+    Long {
+        quantity > 0;
+    }
+
+    Long -> Long {
+        next.stop >= prev.stop;
+    }
+}
+
+fn risk_approved(entry: f64, stop: f64, qty: u64) -> bool implement;
+effect submit_order(ticker: String, qty: u64) -> Result<String, String> implement;
 ```
 
 ## Repository Layout
 
 ```text
 ├── docs/
-│   ├── design.md                # Thesis, tradeoffs, and roadmap
+│   ├── design.md                # Thesis, tradeoffs, and v2/v3 roadmap
 │   └── compiler.spec            # Self-hosting spec of the compiler itself
 ├── examples/
 │   ├── position.spec            # Trading position with stop-monotonicity invariant
-│   ├── traffic_light.spec       # Timers + intersection safety invariant
-│   ├── webhook_retrying.spec    # Generic Retrying<Req, Res> + WebhookDelivery + effect + rule
+│   ├── traffic_light.spec       # TrafficLight + Intersection cross-machine invariant
+│   ├── webhook_retrying.spec    # Generic Retrying<Req, Res> + WebhookDelivery system
 │   ├── order_execution.spec     # Broker acks, partial fills, cancel race, kill switch
-│   └── ingestion_pipeline.spec  # Circuit breaker + lease-expiring jobs
-└── src/
-    ├── main.rs                  # CLI (`specc check` / `specc build`)
-    ├── lib.rs                   # Library entrypoints
-    ├── ast.rs                   # AST / IR definitions
-    ├── lexer.rs                 # Tokenizer
-    ├── parser.rs                # Recursive-descent parser
-    ├── check.rs                 # State-graph & semantic validator
-    └── codegen.rs               # Rust + Holes trait + test generator
+│   └── ingestion_pipeline.spec  # Circuit breaker with `when` guards + worker jobs
+├── src/
+│   ├── main.rs                  # CLI (`specc check` / `specc build`)
+│   ├── lib.rs                   # Library entrypoints
+│   ├── ast.rs                   # AST / IR definitions
+│   ├── lexer.rs                 # Tokenizer
+│   ├── parser.rs                # Recursive-descent parser
+│   ├── check.rs                 # State-graph & semantic validator
+│   └── codegen.rs               # Rust + guards + systems + Holes trait codegen
+└── tests/
+    └── compiler_tests.rs        # Graph validation & rustc end-to-end tests
 ```
-
-## Supported v0 Syntax
-
-```rust
-enum Position {
-    Flat
-        -> Long on Buy
-        -> Short on Sell,
-
-    Long {
-        entry: f64,
-        quantity: u64,
-        stop: f64,
-    }
-        -> Long on RaiseStop
-        -> Flat on Close,
-
-    Short {
-        entry: f64,
-        quantity: u64,
-        stop: f64,
-    }
-        -> Short on LowerStop
-        -> Flat on Close,
-}
-
-invariant Position {
-    Long -> Long {
-        next.stop >= prev.stop;
-    }
-
-    Short -> Short {
-        next.stop <= prev.stop;
-    }
-}
-
-effect submit_order(ticker: String, qty: u64) -> Result<String, String> implement;
-```
-
-## Primitives
-
-| Primitive | Role |
-| :--- | :--- |
-| `type` | Domain data structures |
-| `enum` | State machines with per-state typed payloads |
-| `->` | Allowed state transitions (`-> !` marks terminal states) |
-| `on` | Event that triggers a transition |
-| `when` | Guard condition permitting a transition |
-| `after` | Time-triggered transition |
-| `system` | Composition of multiple machines and state |
-| `rule` | Cross-machine coordination |
-| `invariant` | State and transition properties that must always hold |
-| `effect` | External I/O boundary |
-| `implement;` | Typed hole left for an LLM or human to fill |
-| `@server`, `@client`, `@persist`, `@replicate(...)` | Execution & storage topology annotations |
