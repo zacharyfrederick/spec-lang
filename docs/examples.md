@@ -1,0 +1,35 @@
+# Example Specifications
+
+Every `.spec` file in `examples/` is a complete, checkable v1 program that `cargo test` compiles to standalone Rust and verifies with `rustc --edition=2024 --test`.
+
+## Catalog
+
+| Domain | Spec | Key Primitives & Guarantees |
+| :--- | :--- | :--- |
+| **Trading** | [`examples/position.spec`](../examples/position.spec) | State invariant (`quantity > 0`), monotonic stop-loss invariants (`next.stop >= prev.stop` on `Long`, `next.stop <= prev.stop` on `Short`), `effect` hole |
+| **Trading** | [`examples/order_execution.spec`](../examples/order_execution.spec) | Broker acks, `Unknown` reconciliation state, partial fills (`next.filled >= prev.filled`, `next.remaining <= prev.remaining`), explicit `Cancelling -> Filled` race, `KillSwitch` |
+| **Auth / Security** | [`examples/auth_session.spec`](../examples/auth_session.spec) | `when` lockout guards (`failed_attempts < 4` vs `>= 4`), exact increment invariant (`next.failed_attempts == prev.failed_attempts + 1`), `verify_credentials` + `audit_log` holes |
+| **Payments** | [`examples/escrow_payment.spec`](../examples/escrow_payment.spec) | Two-party `Escrow` + `Dispute` composed in `system MarketplaceDeal`, cross-machine invariant `!(dispute == Open && escrow == Released)`, terminal `Released`/`Refunded`/`Cancelled` states |
+| **DevOps / CI** | [`examples/ci_deployment.spec`](../examples/ci_deployment.spec) | Canary traffic rollout with `when pct < 100` / `when pct == 100` guards, strictly monotonic `next.pct > prev.pct`, cross-machine health gate `!(health == Degraded && rollout == Promoted)` |
+| **AI Agents** | [`examples/llm_agent.spec`](../examples/llm_agent.spec) | Deterministic agent lifecycle (`Idle -> Planning -> Executing -> AwaitingApproval -> Completed / Failed`), step-budget guards (`step < max_steps`), strictly increasing `next.step > prev.step`, pure `make_plan`/`evaluate_goal` vs I/O `execute_tool` holes |
+| **Distributed Systems** | [`examples/distributed_lock.spec`](../examples/distributed_lock.spec) | Lease-based lock with strictly monotonic fencing tokens (`next.fencing_token > prev.last_token` on acquire, `next.fencing_token == prev.fencing_token` on renew), `ttl_ms > 0` invariant |
+| **Distributed Systems** | [`examples/webhook_retrying.spec`](../examples/webhook_retrying.spec) | Generic `Retrying<Req, Res>` state machine composed into `WebhookDelivery` with `attempt < 3` / `>= 3` dead-letter guards and single-attempt `effect send_http` hole |
+| **Data Pipelines** | [`examples/ingestion_pipeline.spec`](../examples/ingestion_pipeline.spec) | `CircuitBreaker` (`when failures < 4` / `>= 4`) + `PageJob` lease-expiration lifecycle, pure `parse_html` vs I/O `fetch_url`/`upsert_rows` holes |
+| **Control Systems** | [`examples/traffic_light.spec`](../examples/traffic_light.spec) | `TrafficLight` composed into `system Intersection` with cross-machine safety invariant `!(north_south == Green && east_west == Green)` |
+
+## Running Any Example
+
+```bash
+# Validate the state graph and invariants
+cargo run -- check examples/ci_deployment.spec
+
+# Compile to standalone Rust
+cargo run -- build examples/ci_deployment.spec -o /tmp/ci_deployment.rs
+
+# Compile and run the generated Rust tests
+rustc --edition=2024 --test /tmp/ci_deployment.rs -o /tmp/ci_deployment_test && /tmp/ci_deployment_test
+```
+
+## Self-Hosting Compiler Spec
+
+See [`docs/compiler.spec`](compiler.spec) for the specification of `spec-lang`'s own compiler and LLM hole-filling pipeline (`HoleJob` + `Build` composed in `SpecCompiler`).

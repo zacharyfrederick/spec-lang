@@ -9,19 +9,29 @@ fn repo_file(rel: &str) -> String {
     fs::read_to_string(&path).unwrap_or_else(|e| panic!("failed to read {}: {}", path.display(), e))
 }
 
+fn all_example_specs() -> Vec<(String, String)> {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let mut specs = Vec::new();
+    for entry in fs::read_dir(&dir).expect("failed to read examples/") {
+        let path = entry.unwrap().path();
+        if path.extension().and_then(|s| s.to_str()) == Some("spec") {
+            let stem = path.file_stem().unwrap().to_string_lossy().to_string();
+            let rel = format!("examples/{}.spec", stem);
+            specs.push((stem, rel));
+        }
+    }
+    specs.sort();
+    specs
+}
+
 #[test]
 fn all_repo_specs_pass_check() {
-    let specs = [
-        "docs/compiler.spec",
-        "examples/position.spec",
-        "examples/traffic_light.spec",
-        "examples/webhook_retrying.spec",
-        "examples/order_execution.spec",
-        "examples/ingestion_pipeline.spec",
-    ];
+    let mut specs = vec!["docs/compiler.spec".to_string()];
+    specs.extend(all_example_specs().into_iter().map(|(_, rel)| rel));
+    assert!(specs.len() >= 11, "expected compiler.spec + at least 10 examples");
 
     for rel in specs {
-        let src = repo_file(rel);
+        let src = repo_file(&rel);
         if let Err(errs) = check_source(&src) {
             panic!("spec '{}' failed check:\n{}", rel, errs.join("\n"));
         }
@@ -86,17 +96,11 @@ fn generated_examples_compile_and_enforce_guards_and_invariants() {
     let tmp = std::env::temp_dir().join("spec_lang_e2e_v1");
     fs::create_dir_all(&tmp).unwrap();
 
-    for (name, rel) in [
-        ("position", "examples/position.spec"),
-        ("traffic_light", "examples/traffic_light.spec"),
-        ("webhook_retrying", "examples/webhook_retrying.spec"),
-        ("order_execution", "examples/order_execution.spec"),
-        ("ingestion_pipeline", "examples/ingestion_pipeline.spec"),
-    ] {
-        let src = repo_file(rel);
+    for (name, rel) in all_example_specs() {
+        let src = repo_file(&rel);
         let mut rust_code = compile_to_rust(&src).unwrap();
 
-        match name {
+        match name.as_str() {
             "position" => {
                 rust_code.push_str(
                     r#"
@@ -216,6 +220,220 @@ mod behavioral_tests {
             .expect("failures >= 4 opens breaker");
         assert_eq!(opened, CircuitBreaker::Open { opens_at: 200 });
         assert_eq!(cb, CircuitBreaker::Closed { failures: 3 });
+    }
+}
+"#,
+                );
+            }
+            "auth_session" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_lockout_guards_and_attempt_increment() {
+        let s = Session::Anonymous { failed_attempts: 0 };
+        // Skipping attempt count violates `next.failed_attempts == prev.failed_attempts + 1`
+        assert_eq!(
+            s.clone().transition(
+                SessionEvent::LoginFailure,
+                Session::Anonymous { failed_attempts: 3 },
+            ),
+            Err(TransitionError::InvariantViolation(
+                "next.failed_attempts == prev.failed_attempts + 1"
+            ))
+        );
+        // Locking too early fails `failed_attempts >= 4`
+        assert_eq!(
+            s.clone().transition(
+                SessionEvent::LoginFailure,
+                Session::Locked { reason: "too many".to_string() },
+            ),
+            Err(TransitionError::GuardFailed("failed_attempts >= 4"))
+        );
+        // At 4 failed attempts, next failure locks the session
+        let s4 = Session::Anonymous { failed_attempts: 4 };
+        let locked = s4
+            .transition(
+                SessionEvent::LoginFailure,
+                Session::Locked { reason: "too many".to_string() },
+            )
+            .expect("locks at 4 attempts");
+        assert_eq!(locked.state_name(), "Locked");
+    }
+}
+"#,
+                );
+            }
+            "escrow_payment" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn forbids_release_while_dispute_is_open() {
+        let terms = DealTerms {
+            buyer_id: "b1".to_string(),
+            seller_id: "s1".to_string(),
+            amount_cents: 5000,
+        };
+        let mut deal = MarketplaceDeal::new(terms, Escrow::Created { amount_cents: 5000 })
+            .expect("initial deal valid");
+        deal.escrow = deal
+            .escrow
+            .transition(EscrowEvent::BuyerDeposited, Escrow::Funded { amount_cents: 5000 })
+            .expect("funded");
+        deal.dispute = deal
+            .dispute
+            .transition(DisputeEvent::OpenDispute, Dispute::Open)
+            .expect("dispute open");
+        deal.escrow = deal
+            .escrow
+            .transition(EscrowEvent::BuyerApproved, Escrow::Released)
+            .expect("individual release");
+        assert_eq!(
+            deal.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "!(dispute == Open && escrow == Released)"
+            ))
+        );
+    }
+}
+"#,
+                );
+            }
+            "ci_deployment" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_monotonic_canary_and_health_gate() {
+        let meta = ReleaseMeta {
+            service: "api".to_string(),
+            git_sha: "abc123".to_string(),
+        };
+        let mut pipe = ReleasePipeline::new(meta).expect("idle + healthy");
+        pipe.rollout = pipe
+            .rollout
+            .transition(RolloutEvent::StartBuild, Rollout::Building { artifact_id: "img1".to_string() })
+            .unwrap()
+            .transition(RolloutEvent::BuildPassed, Rollout::Canary { pct: 10 })
+            .unwrap();
+
+        // Decreasing canary pct violates `next.pct > prev.pct`
+        assert_eq!(
+            pipe.rollout.clone().transition(RolloutEvent::IncreaseTraffic, Rollout::Canary { pct: 5 }),
+            Err(TransitionError::InvariantViolation("next.pct > prev.pct"))
+        );
+
+        // Promoting before 100% fails `pct == 100` guard
+        assert_eq!(
+            pipe.rollout.clone().transition(RolloutEvent::Promote, Rollout::Promoted),
+            Err(TransitionError::GuardFailed("pct == 100"))
+        );
+
+        // Shift to 100% and promote while Degraded violates system invariant
+        pipe.rollout = pipe
+            .rollout
+            .transition(RolloutEvent::IncreaseTraffic, Rollout::Canary { pct: 100 })
+            .unwrap()
+            .transition(RolloutEvent::Promote, Rollout::Promoted)
+            .unwrap();
+        pipe.health = pipe
+            .health
+            .transition(HealthStatusEvent::AlertFired, HealthStatus::Degraded)
+            .unwrap();
+        assert_eq!(
+            pipe.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "!(health == Degraded && rollout == Promoted)"
+            ))
+        );
+    }
+}
+"#,
+                );
+            }
+            "llm_agent" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_step_budget_and_monotonic_progress() {
+        let a = Agent::Executing { step: 2, max_steps: 3 };
+        // Non-increasing step fails `next.step > prev.step`
+        assert_eq!(
+            a.clone().transition(AgentEvent::StepComplete, Agent::Executing { step: 2, max_steps: 3 }),
+            Err(TransitionError::InvariantViolation("next.step > prev.step"))
+        );
+        // Advancing to step 3 succeeds
+        let a3 = a
+            .transition(AgentEvent::StepComplete, Agent::Executing { step: 3, max_steps: 3 })
+            .expect("step 3 allowed");
+        // At step == max_steps, StepComplete fails `step < max_steps` guard
+        assert_eq!(
+            a3.clone().transition(AgentEvent::StepComplete, Agent::Executing { step: 4, max_steps: 3 }),
+            Err(TransitionError::GuardFailed("step < max_steps"))
+        );
+        // Budget exceeded transitions to terminal Failed
+        let failed = a3
+            .transition(AgentEvent::StepBudgetExceeded, Agent::Failed { error: "budget".to_string() })
+            .expect("budget exceeded");
+        assert!(failed.is_terminal());
+    }
+}
+"#,
+                );
+            }
+            "distributed_lock" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_strictly_monotonic_fencing_tokens() {
+        let l = Lease::Unlocked { last_token: 10 };
+        // Reusing or lowering fencing token violates `next.fencing_token > prev.last_token`
+        assert_eq!(
+            l.clone().transition(
+                LeaseEvent::Acquire,
+                Lease::Held { owner: "node-a".to_string(), fencing_token: 10, ttl_ms: 5000 },
+            ),
+            Err(TransitionError::InvariantViolation("next.fencing_token > prev.last_token"))
+        );
+        let held = l
+            .transition(
+                LeaseEvent::Acquire,
+                Lease::Held { owner: "node-a".to_string(), fencing_token: 11, ttl_ms: 5000 },
+            )
+            .expect("token 11 valid");
+        // Renew must keep the same fencing token
+        assert_eq!(
+            held.clone().transition(
+                LeaseEvent::Renew,
+                Lease::Held { owner: "node-a".to_string(), fencing_token: 12, ttl_ms: 5000 },
+            ),
+            Err(TransitionError::InvariantViolation("next.fencing_token == prev.fencing_token"))
+        );
+        let renewed = held
+            .transition(
+                LeaseEvent::Renew,
+                Lease::Held { owner: "node-a".to_string(), fencing_token: 11, ttl_ms: 5000 },
+            )
+            .expect("renew with same token");
+        assert_eq!(renewed.state_name(), "Held");
     }
 }
 "#,

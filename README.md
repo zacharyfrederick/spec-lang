@@ -108,16 +108,14 @@ effect submit_order(ticker: String, qty: u64) -> Result<String, String> implemen
 
 ## Repository Layout
 
+See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world example specifications (auth, escrow, canary rollouts, LLM agents, distributed locks, trading, webhooks, and pipelines).
+
 ```text
 ├── docs/
 │   ├── design.md                # Thesis, tradeoffs, and v2/v3 roadmap
+│   ├── examples.md              # Catalog of all 10 real-world example specs
 │   └── compiler.spec            # Self-hosting spec of the compiler itself
-├── examples/
-│   ├── position.spec            # Trading position with stop-monotonicity invariant
-│   ├── traffic_light.spec       # TrafficLight + Intersection cross-machine invariant
-│   ├── webhook_retrying.spec    # Generic Retrying<Req, Res> + WebhookDelivery system
-│   ├── order_execution.spec     # Broker acks, partial fills, cancel race, kill switch
-│   └── ingestion_pipeline.spec  # Circuit breaker with `when` guards + worker jobs
+├── examples/                    # 10 end-to-end tested .spec programs
 ├── src/
 │   ├── main.rs                  # CLI (`specc check` / `specc build`)
 │   ├── lib.rs                   # Library entrypoints
