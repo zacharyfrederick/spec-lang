@@ -33,6 +33,18 @@ This creates two familiar failure modes:
 
 ---
 
+## Why This Works (The Technical Foundation)
+
+This design isn't just stylistic—it rests on five concrete properties from type theory and formal methods:
+
+1. **Sum types collapse exponential state spaces:** Ten boolean flags create 2¹⁰ = 1,024 possible states (most of them illegal). A disjoint union (`enum`) only carries fields in the states where they exist—illegal combinations have cardinality zero.
+2. **Inductive invariants:** Checking an invariant on the initial state (`System::new()`) and on every legal transition (`transition()` / `atomic`) is mathematical induction over execution traces—no reachable state can ever violate the invariant.
+3. **Decidable verification:** General Turing-complete code cannot be exhaustively verified (Rice's Theorem). Separating a **finite control plane** (`enum` + `system` + `atomic`) from **Turing-complete leaf holes** (`implement;`) makes safety and deadlock checks decidable via graph search (`specc verify`).
+4. **Affine ownership:** Consuming `self` in `transition(self, event, next)` uses Rust's move semantics so stale states cease to exist once transitioned—preventing double-closes and use-after-transition bugs at compile time.
+5. **Pure transitions + boxed effects:** Isolating I/O behind `trait Holes` keeps the transition engine pure and deterministic, giving you exact event-log replay and physically preventing LLM-written code from mutating state it wasn't given.
+
+---
+
 ## What You Will Learn
 
 This book moves progressively from a 4-line turnstile to a multi-file production trading system:
