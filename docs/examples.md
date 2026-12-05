@@ -47,11 +47,13 @@ specc test examples/trading_desk/desk.spec
 
 ## Multi-File Program: IBKR Order Entry
 
-[`examples/ibkr_order_entry/`](../examples/ibkr_order_entry/) models a real IBKR day/swing order entry coordinator across three files:
+[`examples/ibkr_order_entry/`](../examples/ibkr_order_entry/) models a real IBKR day/swing order entry coordinator across five files:
 
 - [`ibkr_link.spec`](../examples/ibkr_order_entry/ibkr_link.spec) — TWS socket (`std::net::Connection`) + IBKR upstream link (`Tws1100` link lost, `Tws1101` data-lost resubscribe, `Tws1102` restored)
-- [`campaign.spec`](../examples/ibkr_order_entry/campaign.spec) — `Campaign`, `ProtectiveStop` (all 8 stop states including `ResizePending`/`ResizeSubmitted`/`CancelPending`/`CancelSubmitted`), and `DayOrder`
-- [`order_entry.spec`](../examples/ibkr_order_entry/order_entry.spec) — `OrderEntryApp` composing both with `std::ops::GracefulShutdown`, `std::sync::Idempotency`, and typed broker/sizing/audit `implement;` holes
+- [`campaign.spec`](../examples/ibkr_order_entry/campaign.spec) — `Campaign`, `ProtectiveStop` (all 8 stop states), and `DayOrder`
+- [`locks.spec`](../examples/ibkr_order_entry/locks.spec) — per-symbol mutation serialization (`SymbolLock`) + `Idempotency`
+- [`stop_workflow.spec`](../examples/ibkr_order_entry/stop_workflow.spec) — pre-reduced stop exit workflow (`exit_qty + target_stop_qty == position_qty`) and superseded stop-mutation version tracking (`next.version > prev.version`)
+- [`order_entry.spec`](../examples/ibkr_order_entry/order_entry.spec) — `OrderEntryApp` with `forall`, `sum`, and `count` `Map` invariants preventing over-protection across all symbols (`e.live_stop_qty + e.open_exit_qty <= e.broker_qty`)
 
 ```bash
 specc check examples/ibkr_order_entry/order_entry.spec

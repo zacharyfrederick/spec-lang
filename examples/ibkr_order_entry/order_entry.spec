@@ -1,23 +1,45 @@
-// Top-level specification of src/order_entry/ (DayTradeCoordinator + DayTradeBroker ports).
+// Top-level specification of src/order_entry/ (DayTradeCoordinator + invariants.py + ports.py).
 
 use std::ops::GracefulShutdown;
-use std::sync::Idempotency;
 use self::ibkr_link::{BrokerConnection, IbkrLink};
 use self::campaign::{Campaign, CampaignPosition, DayOrder, EntryPlan, ExitPlan, ProtectiveStop, StopMovePlan};
+use self::locks::{SymbolGate, SymbolLock};
+use self::stop_workflow::{PartialExitWorkflow, StopMutationTracker};
+
+type SymbolExposure {
+    symbol: String,
+    broker_qty: u64,
+    campaign_qty: u64,
+    live_stop_qty: u64,
+    open_exit_qty: u64,
+}
 
 system OrderEntryApp {
     lifecycle: GracefulShutdown = Starting,
     broker: BrokerConnection,
-    entry_dedup: Idempotency<String> = New,
-    active_campaign: CampaignPosition,
-    working_order: DayOrder,
+    symbol_gates: Map<String, SymbolGate>,
+    campaigns: Map<String, CampaignPosition>,
+    exposures: Map<String, SymbolExposure>,
+    exit_workflow: PartialExitWorkflow = Idle,
+    stop_tracker: StopMutationTracker = Idle,
 }
 
-// Pure domain holes (sizing.py, r_accounting.py, invariants.py)
+// Real collection invariants from src/order_entry/core/invariants.py
+invariant OrderEntryApp {
+    // Even mid-exit, live stops + working exits must never exceed the IBKR position on any symbol
+    forall e in exposures { e.live_stop_qty + e.open_exit_qty <= e.broker_qty };
+
+    // Aggregate stop + exit exposure across the entire book never exceeds total broker shares
+    sum(e in exposures => e.live_stop_qty + e.open_exit_qty) <= sum(e in exposures => e.broker_qty);
+
+    // Zero symbols may have an over-protected stop+exit combination
+    count(e in exposures where e.live_stop_qty + e.open_exit_qty > e.broker_qty) == 0;
+}
+
+// Pure domain holes (sizing.py, r_accounting.py)
 fn build_entry_plan(symbol: String, equity: f64, entry: f64, stop: f64, risk_pct: f64) -> Result<EntryPlan, String> implement;
 fn build_exit_plan(campaign_id: String, symbol: String, qty: u64, exit_pct: f64) -> Result<ExitPlan, String> implement;
 fn build_stop_move_plan(campaign_id: String, target_stop: f64) -> Result<StopMovePlan, String> implement;
-fn check_over_protected(broker_qty: u64, live_stop_qty: u64, open_exit_qty: u64) -> bool implement;
 
 // External I/O holes (ports.py: DayTradeBroker, DayTradeSessionCache, DayAuditRepository)
 effect submit_market_entry_with_stop(plan: EntryPlan, campaign_id: String) -> Result<u64, String> implement;

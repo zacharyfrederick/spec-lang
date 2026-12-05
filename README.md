@@ -46,7 +46,7 @@ specc std resilience
 | `on` | Event that triggers a transition |
 | `when` | Guard condition compiled into `transition()` |
 | `system` | Struct composing multiple machines with initial states (`new()` + `check_invariants()`) |
-| `invariant` | State, transition (`From -> To`), and `system`-level invariants |
+| `invariant` | State, transition (`From -> To`), and `system`-level invariants (including `forall`, `sum`, and `count` over `Map`/`Vec`) |
 | `fn` / `effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` |
 
 ## Standard Library (`std`)

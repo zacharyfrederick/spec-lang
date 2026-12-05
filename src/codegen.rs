@@ -28,11 +28,22 @@ pub fn generate_rust_package(pkg: &LoadedPackage) -> String {
     )
     .unwrap();
 
+    if uses_sum_invariant(pkg) {
+        writeln!(
+            out,
+            "fn __spec_sum<T: std::iter::Sum<T>>(iter: impl Iterator<Item = T>) -> T {{\n    iter.sum()\n}}\n"
+        )
+        .unwrap();
+    }
+
     // Emit imported modules as inline Rust submodules
     for (mod_key, dep) in &pkg.modules {
         let mod_ident = rust_mod_ident(mod_key);
         writeln!(out, "pub mod {} {{", mod_ident).unwrap();
         writeln!(out, "    use super::TransitionError;").unwrap();
+        if file_uses_sum_invariant(dep) {
+            writeln!(out, "    use super::__spec_sum;").unwrap();
+        }
         if uses_type(dep, "Map") {
             writeln!(out, "    use std::collections::BTreeMap;").unwrap();
         }
@@ -674,9 +685,28 @@ fn rewrite_system_expr(
         }
     }
 
+    rewrite_system_expr_with_bound(expr, s, &variant_to_enum, &[])
+}
+
+fn collection_iter_method(s: &SystemDef, field_name: &str) -> &'static str {
+    if let Some(f) = s.fields.iter().find(|f| f.name == field_name) {
+        if f.ty.starts_with("Map<") {
+            return "values";
+        }
+    }
+    "iter"
+}
+
+fn rewrite_system_expr_with_bound(
+    expr: &str,
+    s: &SystemDef,
+    variant_to_enum: &HashMap<&str, &str>,
+    bound_vars: &[String],
+) -> String {
     let mut out = String::new();
     let chars: Vec<char> = expr.chars().collect();
     let mut i = 0;
+
     while i < chars.len() {
         if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
             let start = i;
@@ -684,7 +714,57 @@ fn rewrite_system_expr(
                 i += 1;
             }
             let ident: String = chars[start..i].iter().collect();
-            if s.fields.iter().any(|f| f.name == ident) {
+
+            // `forall <var> in <field> { <body> }`
+            if ident == "forall" {
+                if let Some((var, col, body, next_i)) = parse_forall(&chars, i) {
+                    let iter_fn = collection_iter_method(s, &col);
+                    let mut next_bound = bound_vars.to_vec();
+                    next_bound.push(var.clone());
+                    let inner = rewrite_system_expr_with_bound(&body, s, variant_to_enum, &next_bound);
+                    out.push_str(&format!("self.{}.{}().all(|{}| {})", col, iter_fn, var, inner));
+                    i = next_i;
+                    continue;
+                }
+            }
+
+            // `sum(<var> in <field> => <body>)`
+            if ident == "sum" {
+                if let Some((var, col, body, next_i)) = parse_paren_binder(&chars, i, "=>") {
+                    let iter_fn = collection_iter_method(s, &col);
+                    let mut next_bound = bound_vars.to_vec();
+                    next_bound.push(var.clone());
+                    let inner = rewrite_system_expr_with_bound(&body, s, variant_to_enum, &next_bound);
+                    out.push_str(&format!(
+                        "__spec_sum(self.{}.{}().map(|{}| {}))",
+                        col, iter_fn, var, inner
+                    ));
+                    i = next_i;
+                    continue;
+                }
+            }
+
+            // `count(<var> in <field> where <body>)`
+            if ident == "count" {
+                if let Some((var, col, body, next_i)) = parse_paren_binder(&chars, i, "where") {
+                    let iter_fn = collection_iter_method(s, &col);
+                    let mut next_bound = bound_vars.to_vec();
+                    next_bound.push(var.clone());
+                    let inner = rewrite_system_expr_with_bound(&body, s, variant_to_enum, &next_bound);
+                    out.push_str(&format!(
+                        "self.{}.{}().filter(|{}| {}).count()",
+                        col, iter_fn, var, inner
+                    ));
+                    i = next_i;
+                    continue;
+                }
+            }
+
+            // Don't rewrite field accesses after `.` (e.g. `e.broker_qty`)
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            if prev_is_dot || bound_vars.iter().any(|b| b == &ident) {
+                out.push_str(&ident);
+            } else if s.fields.iter().any(|f| f.name == ident) {
                 out.push_str(&format!("self.{}", ident));
             } else if let Some(enum_name) = variant_to_enum.get(ident.as_str()) {
                 out.push_str(&format!("{}::{}", enum_name, ident));
@@ -697,6 +777,104 @@ fn rewrite_system_expr(
         }
     }
     out
+}
+
+fn skip_ws(chars: &[char], mut i: usize) -> usize {
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    i
+}
+
+fn read_ident_at(chars: &[char], i: usize) -> Option<(String, usize)> {
+    let i = skip_ws(chars, i);
+    if i >= chars.len() || !(chars[i].is_ascii_alphabetic() || chars[i] == '_') {
+        return None;
+    }
+    let start = i;
+    let mut end = i;
+    while end < chars.len() && (chars[end].is_ascii_alphanumeric() || chars[end] == '_') {
+        end += 1;
+    }
+    Some((chars[start..end].iter().collect(), end))
+}
+
+fn parse_forall(chars: &[char], i: usize) -> Option<(String, String, String, usize)> {
+    let (var, i) = read_ident_at(chars, i)?;
+    let (in_kw, i) = read_ident_at(chars, i)?;
+    if in_kw != "in" {
+        return None;
+    }
+    let (col, i) = read_ident_at(chars, i)?;
+    let i = skip_ws(chars, i);
+    if i >= chars.len() || chars[i] != '{' {
+        return None;
+    }
+    let mut depth = 1usize;
+    let body_start = i + 1;
+    let mut j = body_start;
+    while j < chars.len() && depth > 0 {
+        if chars[j] == '{' {
+            depth += 1;
+        } else if chars[j] == '}' {
+            depth -= 1;
+        }
+        j += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    let body: String = chars[body_start..j - 1].iter().collect();
+    Some((var, col, body.trim().to_string(), j))
+}
+
+fn parse_paren_binder(
+    chars: &[char],
+    i: usize,
+    sep: &str,
+) -> Option<(String, String, String, usize)> {
+    let i = skip_ws(chars, i);
+    if i >= chars.len() || chars[i] != '(' {
+        return None;
+    }
+    let mut depth = 1usize;
+    let inner_start = i + 1;
+    let mut j = inner_start;
+    while j < chars.len() && depth > 0 {
+        if chars[j] == '(' {
+            depth += 1;
+        } else if chars[j] == ')' {
+            depth -= 1;
+        }
+        j += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    let inner: String = chars[inner_start..j - 1].iter().collect();
+    let (head, body) = inner.split_once(sep)?;
+    let head_chars: Vec<char> = head.chars().collect();
+    let (var, hi) = read_ident_at(&head_chars, 0)?;
+    let (in_kw, hi) = read_ident_at(&head_chars, hi)?;
+    if in_kw != "in" {
+        return None;
+    }
+    let (col, _) = read_ident_at(&head_chars, hi)?;
+    Some((var, col, body.trim().to_string(), j))
+}
+
+fn uses_sum_invariant(pkg: &LoadedPackage) -> bool {
+    file_uses_sum_invariant(&pkg.root) || pkg.modules.values().any(file_uses_sum_invariant)
+}
+
+fn file_uses_sum_invariant(file: &SpecFile) -> bool {
+    file.items.iter().any(|it| match it {
+        Item::Invariant(inv) => inv.clauses.iter().any(|c| match c {
+            InvariantClause::Global { expr, .. } => expr.contains("sum(") || expr.contains("sum ("),
+            _ => false,
+        }),
+        _ => false,
+    })
 }
 
 fn map_rust_type(ty: &str) -> String {
