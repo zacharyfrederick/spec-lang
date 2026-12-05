@@ -1,0 +1,29 @@
+// Top-level specification of src/order_entry/ (DayTradeCoordinator + DayTradeBroker ports).
+
+use std::ops::GracefulShutdown;
+use std::sync::Idempotency;
+use self::ibkr_link::{BrokerConnection, IbkrLink};
+use self::campaign::{Campaign, CampaignPosition, DayOrder, EntryPlan, ExitPlan, ProtectiveStop, StopMovePlan};
+
+system OrderEntryApp {
+    lifecycle: GracefulShutdown = Starting,
+    broker: BrokerConnection,
+    entry_dedup: Idempotency<String> = New,
+    active_campaign: CampaignPosition,
+    working_order: DayOrder,
+}
+
+// Pure domain holes (sizing.py, r_accounting.py, invariants.py)
+fn build_entry_plan(symbol: String, equity: f64, entry: f64, stop: f64, risk_pct: f64) -> Result<EntryPlan, String> implement;
+fn build_exit_plan(campaign_id: String, symbol: String, qty: u64, exit_pct: f64) -> Result<ExitPlan, String> implement;
+fn build_stop_move_plan(campaign_id: String, target_stop: f64) -> Result<StopMovePlan, String> implement;
+fn check_over_protected(broker_qty: u64, live_stop_qty: u64, open_exit_qty: u64) -> bool implement;
+
+// External I/O holes (ports.py: DayTradeBroker, DayTradeSessionCache, DayAuditRepository)
+effect submit_market_entry_with_stop(plan: EntryPlan, campaign_id: String) -> Result<u64, String> implement;
+effect submit_market_exit(plan: ExitPlan, order_id: String) -> Result<u64, String> implement;
+effect resize_stop(broker_order_id: u64, quantity: u64, stop_price: f64) -> Result<(), String> implement;
+effect cancel_order(broker_order_id: u64) -> Result<(), String> implement;
+effect place_protective_stop(campaign_id: String, symbol: String, quantity: u64, stop_price: f64) -> Result<u64, String> implement;
+effect fetch_broker_snapshot(account_label: String) -> Result<u64, String> implement;
+effect persist_audit_event(campaign_id: String, event_json: String) -> Result<(), String> implement;

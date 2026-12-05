@@ -45,6 +45,19 @@ specc check examples/trading_desk/desk.spec
 specc test examples/trading_desk/desk.spec
 ```
 
+## Multi-File Program: IBKR Order Entry
+
+[`examples/ibkr_order_entry/`](../examples/ibkr_order_entry/) models a real IBKR day/swing order entry coordinator across three files:
+
+- [`ibkr_link.spec`](../examples/ibkr_order_entry/ibkr_link.spec) — TWS socket (`std::net::Connection`) + IBKR upstream link (`Tws1100` link lost, `Tws1101` data-lost resubscribe, `Tws1102` restored)
+- [`campaign.spec`](../examples/ibkr_order_entry/campaign.spec) — `Campaign`, `ProtectiveStop` (all 8 stop states including `ResizePending`/`ResizeSubmitted`/`CancelPending`/`CancelSubmitted`), and `DayOrder`
+- [`order_entry.spec`](../examples/ibkr_order_entry/order_entry.spec) — `OrderEntryApp` composing both with `std::ops::GracefulShutdown`, `std::sync::Idempotency`, and typed broker/sizing/audit `implement;` holes
+
+```bash
+specc check examples/ibkr_order_entry/order_entry.spec
+specc test examples/ibkr_order_entry/order_entry.spec
+```
+
 ## Self-Hosting Compiler Spec
 
 See [`docs/compiler.spec`](compiler.spec) for the specification of `spec-lang`'s own compiler and LLM hole-filling pipeline (`HoleJob` + `Build` composed in `SpecCompiler`).

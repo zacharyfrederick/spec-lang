@@ -1028,3 +1028,148 @@ mod trading_desk_e2e {
         .expect("failed to run trading_desk test binary");
     assert!(run.success(), "trading_desk e2e behavioral tests failed");
 }
+
+#[test]
+fn multi_file_ibkr_order_entry_compiles_and_passes_e2e_tests() {
+    let entry_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ibkr_order_entry/order_entry.spec");
+    let mut rust_code = compile_file_to_rust(&entry_path)
+        .unwrap_or_else(|errs| panic!("ibkr_order_entry/order_entry.spec failed:\n{}", errs.join("\n")));
+
+    rust_code.push_str(
+        r#"
+#[cfg(test)]
+mod ibkr_order_entry_e2e {
+    use super::*;
+    use mod_ibkr_link::{Connection, ConnectionEvent};
+
+    #[test]
+    fn enforces_tws_1100_1101_campaign_stop_and_order_invariants() {
+        // 1. BrokerConnection invariant: link cannot be Up while socket is Disconnected
+        let mut broker = BrokerConnection::new().expect("initial Down + Disconnected valid");
+        broker.link = broker
+            .link
+            .transition(IbkrLinkEvent::SocketConnected, IbkrLink::Up)
+            .unwrap();
+        assert_eq!(
+            broker.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "!(socket == Disconnected && link == Up)"
+            ))
+        );
+
+        // Connect TWS socket -> valid, then simulate TWS 1100 -> 1101 -> resubscribe -> Up
+        broker.socket = broker
+            .socket
+            .transition(ConnectionEvent::Connect, Connection::Connecting { attempt: 1 })
+            .unwrap()
+            .transition(
+                ConnectionEvent::ConnectedOk,
+                Connection::Connected { session_id: "tws-1".to_string() },
+            )
+            .unwrap();
+        assert_eq!(broker.check_invariants(), Ok(()));
+
+        broker.link = broker
+            .link
+            .transition(IbkrLinkEvent::Tws1100, IbkrLink::LinkLost)
+            .unwrap()
+            .transition(IbkrLinkEvent::Tws1101, IbkrLink::Resubscribing)
+            .unwrap()
+            .transition(IbkrLinkEvent::QuotesResubscribed, IbkrLink::Up)
+            .unwrap();
+        assert_eq!(broker.link, IbkrLink::Up);
+
+        // 2. Campaign + ProtectiveStop full lifecycle: PendingEntry -> Active -> Resize -> Closed
+        let mut pos = CampaignPosition::new(
+            "camp-1".to_string(),
+            "NVDA".to_string(),
+            Campaign::PendingEntry { original_stop: 120.0 },
+        )
+        .unwrap();
+
+        pos.campaign = pos
+            .campaign
+            .transition(
+                CampaignEvent::EntryFill,
+                Campaign::Active {
+                    quantity: 100,
+                    initial_quantity: 100,
+                    avg_price: 125.0,
+                    original_stop: 120.0,
+                },
+            )
+            .unwrap();
+
+        pos.stop = pos
+            .stop
+            .transition(
+                ProtectiveStopEvent::StopPlaced,
+                ProtectiveStop::Pending { expected_qty: 100, expected_stop: 120.0 },
+            )
+            .unwrap()
+            .transition(
+                ProtectiveStopEvent::StopConfirmed,
+                ProtectiveStop::Active { stop_qty: 100, stop_price: 120.0 },
+            )
+            .unwrap()
+            .transition(
+                ProtectiveStopEvent::ResizeRequested,
+                ProtectiveStop::ResizePending { expected_qty: 50, expected_stop: 125.0 },
+            )
+            .unwrap()
+            .transition(
+                ProtectiveStopEvent::ResizeSent,
+                ProtectiveStop::ResizeSubmitted { expected_qty: 50, expected_stop: 125.0 },
+            )
+            .unwrap()
+            .transition(
+                ProtectiveStopEvent::ResizeConfirmed,
+                ProtectiveStop::Active { stop_qty: 50, stop_price: 125.0 },
+            )
+            .unwrap();
+        assert_eq!(pos.stop.state_name(), "Active");
+
+        // 3. DayOrder enforces strictly increasing partial fills
+        let ord = DayOrder::Submitted { quantity: 100 }
+            .transition(DayOrderEvent::PartialFill, DayOrder::Partial { quantity: 100, filled: 40 })
+            .unwrap();
+        assert_eq!(
+            ord.clone().transition(
+                DayOrderEvent::PartialFill,
+                DayOrder::Partial { quantity: 100, filled: 40 },
+            ),
+            Err(TransitionError::InvariantViolation("next.filled > prev.filled"))
+        );
+        let filled = ord
+            .transition(DayOrderEvent::PartialFill, DayOrder::Partial { quantity: 100, filled: 70 })
+            .unwrap()
+            .transition(DayOrderEvent::FullFill, DayOrder::Filled { filled: 100, avg_price: 125.2 })
+            .unwrap();
+        assert!(filled.is_terminal());
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("spec_lang_ibkr_order_entry");
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("order_entry.rs");
+    let bin_path = tmp.join("order_entry_test");
+    fs::write(&rs_path, rust_code).unwrap();
+
+    let status = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--test")
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .status()
+        .expect("failed to invoke rustc");
+    assert!(status.success(), "rustc failed on ibkr_order_entry");
+
+    let run = Command::new(&bin_path)
+        .status()
+        .expect("failed to run ibkr_order_entry test binary");
+    assert!(run.success(), "ibkr_order_entry e2e tests failed");
+}
