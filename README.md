@@ -2,6 +2,8 @@
 
 A compact, Rust-like specification language and zero-dependency v1 compiler (`specc`) for expressing system behavior through **state machines, guards, invariants, composed systems, and typed `implement;` holes**.
 
+> **Read the Guide:** Start with **[The `spec-lang` Book](docs/book/README.md)** for a step-by-step tutorial, or browse **[12+ real-world examples](docs/examples.md)**.
+
 Every primitive listed in this README is parsed, graph-checked, and compiled to standalone Rust.
 
 ## Why
