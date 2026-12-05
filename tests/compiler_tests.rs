@@ -2,7 +2,11 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use spec_lang::{check_source, compile_file_to_python, compile_file_to_rust, compile_to_rust};
+use spec_lang::codegen::CodegenOptions;
+use spec_lang::{
+    check_source, compile_file_to_python, compile_file_to_rust, compile_to_rust,
+    compile_to_rust_with_options, inspect_file_json, inspect_source_json,
+};
 
 fn repo_file(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -1876,6 +1880,471 @@ mod pure_fn_guard_tests {
     );
     let run = Command::new(&bin_path).output().unwrap();
     assert!(run.status.success());
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn type_aliases_work_in_rust_python_and_cross_module_imports() {
+    let tmp = std::env::temp_dir().join("specc_type_aliases_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Reject duplicate type/alias names and cyclic aliases
+    let dup = r#"
+        type PriceTicks = i64;
+        type PriceTicks { v: i64 }
+    "#;
+    let errs = check_source(dup).unwrap_err();
+    assert!(errs.iter().any(|e| e.contains("Duplicate type 'PriceTicks'")));
+
+    let cyclic = r#"
+        type A = B;
+        type B = A;
+    "#;
+    let errs = check_source(cyclic).unwrap_err();
+    assert!(errs.iter().any(|e| e.contains("Cyclic type alias")));
+
+    // 2. Cross-module type aliases (local `self::fixed`) used across `type`, `enum`, `system`, `fn`, and holes
+    let fixed_spec = r#"
+type PriceTicks = i64;
+type UsdcMicros = i128;
+type TickerSet = Set<String>;
+"#;
+    let perp_spec = r#"
+use self::fixed::{PriceTicks, UsdcMicros, TickerSet};
+
+type MarginQuote {
+    mark: PriceTicks,
+    collateral: UsdcMicros,
+}
+
+type QuoteMap = Map<String, MarginQuote>;
+
+fn has_collateral(c: UsdcMicros) -> bool = c > 0;
+
+enum MarginMode {
+    Healthy { collateral: UsdcMicros }
+        -> Warning on Drawdown when collateral > 0
+        -> Liquidated on Liquidate,
+    Warning { collateral: UsdcMicros }
+        -> Healthy on TopUp when has_collateral(collateral)
+        -> Liquidated on Liquidate,
+    Liquidated -> !,
+}
+
+system PerpAccount {
+    mode: MarginMode,
+    watched: TickerSet,
+    quotes: QuoteMap,
+}
+
+invariant PerpAccount {
+    forall q in quotes { q.collateral >= 0 };
+}
+
+fn mark_pnl(entry: PriceTicks, mark: PriceTicks) -> UsdcMicros implement;
+"#;
+
+    fs::write(tmp.join("fixed.spec"), fixed_spec).unwrap();
+    let perp_path = tmp.join("perp.spec");
+    fs::write(&perp_path, perp_spec).unwrap();
+
+    // Rust e2e
+    let mut rs = compile_file_to_rust(&perp_path).expect("rust compile with type aliases");
+    assert!(rs.contains("pub type PriceTicks = i64;"));
+    assert!(rs.contains("pub type UsdcMicros = i128;"));
+    assert!(rs.contains("pub type TickerSet = BTreeSet<String>;"));
+    assert!(rs.contains("pub type QuoteMap = BTreeMap<String, MarginQuote>;"));
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod alias_tests {
+    use super::*;
+
+    #[test]
+    fn aliases_interoperate_with_primitives_and_collections() {
+        let mark: PriceTicks = 52_500;
+        let collateral: UsdcMicros = 1_000_000;
+        let mut quotes: QuoteMap = QuoteMap::new();
+        quotes.insert("BTC-PERP".to_string(), MarginQuote { mark, collateral });
+        let mut watched: TickerSet = TickerSet::new();
+        watched.insert("BTC-PERP".to_string());
+
+        let acc = PerpAccount::new(MarginMode::Healthy { collateral }, watched, quotes)
+            .expect("valid account");
+        assert_eq!(acc.check_invariants(), Ok(()));
+        assert!(has_collateral(collateral));
+    }
+}
+"#,
+    );
+    let rs_path = tmp.join("perp.rs");
+    let bin_path = tmp.join("perp_bin");
+    fs::write(&rs_path, rs).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc failed on type aliases:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    assert!(Command::new(&bin_path).status().unwrap().success());
+
+    // Python e2e
+    let mut py = compile_file_to_python(&perp_path).expect("python compile with type aliases");
+    assert!(py.contains("PriceTicks = int"));
+    assert!(py.contains("UsdcMicros = int"));
+    assert!(py.contains("TickerSet = set[str]"));
+    assert!(py.contains("QuoteMap = dict[str, MarginQuote]"));
+    py.push_str(
+        r#"
+acc = PerpAccount.new(
+    MarginModeHealthy(collateral=1_000_000),
+    {"BTC-PERP"},
+    {"BTC-PERP": MarginQuote(mark=52_500, collateral=1_000_000)},
+)
+acc.check_invariants()
+assert has_collateral(10) is True
+"#,
+    );
+    let py_path = tmp.join("perp.py");
+    fs::write(&py_path, py).unwrap();
+    let py_out = Command::new("python3").arg(&py_path).output().unwrap();
+    assert!(
+        py_out.status.success(),
+        "python3 failed on type aliases:\n{}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn serde_codegen_option_emits_derives_only_when_enabled() {
+    let spec = r#"
+use std::resilience::Retrying;
+
+type PriceTicks = i64;
+
+type OrderCfg {
+    ticker: String,
+    limit_ticks: PriceTicks,
+}
+
+enum OrderState {
+    Open -> Filled on Fill,
+    Filled -> !,
+}
+
+system Engine {
+    cfg: OrderCfg,
+    order: OrderState = Open,
+    retry: Retrying<String, u16> = Idle,
+}
+"#;
+    let default_rs = compile_to_rust(spec).expect("default rust compile");
+    assert!(
+        !default_rs.contains("serde::"),
+        "default codegen must emit zero serde references"
+    );
+
+    let serde_rs = compile_to_rust_with_options(spec, CodegenOptions { serde: true })
+        .expect("serde rust compile");
+
+    // Serialize-only on &'static str reflection/error/audit types
+    assert!(serde_rs.contains("#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]\npub enum TransitionError"));
+    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct StateMeta"));
+    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct TransitionMeta"));
+    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct MachineMeta"));
+    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct TransitionRecord"));
+
+    // Serialize + Deserialize on domain types, enums (root + submodules), events, and systems
+    assert!(serde_rs.contains("#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]\npub struct OrderCfg"));
+    assert!(serde_rs.contains("#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]\npub enum OrderState"));
+    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]\npub enum OrderStateEvent"));
+    assert!(serde_rs.contains("#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]\npub struct Engine"));
+    // Submodule (`std_resilience::Retrying`) must also derive Serialize + Deserialize!
+    assert!(serde_rs.contains("    #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]\n    pub enum Retrying<Req, Res>"));
+    assert!(serde_rs.contains("    #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]\n    pub enum RetryingEvent"));
+}
+
+#[test]
+fn fsm_metadata_display_error_and_transition_audited_e2e() {
+    let spec = r#"
+use std::resilience::Retrying;
+
+enum MarginState {
+    Nominal { ratio_bps: u64 }
+        -> MarginCall on DropBelowMaintenance when ratio_bps < 500
+        -> Liquidated on ForceLiquidate,
+    MarginCall { ratio_bps: u64 }
+        -> Nominal on DepositCollateral when ratio_bps >= 500
+        -> Liquidated on ForceLiquidate,
+    Liquidated -> !,
+}
+
+invariant MarginState {
+    Nominal { ratio_bps >= 500; }
+}
+"#;
+
+    let mut rs = compile_to_rust(spec).expect("compile fsm metadata test");
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod meta_and_audit_tests {
+    use super::*;
+    use std::error::Error;
+
+    #[test]
+    fn transition_error_implements_display_and_error() {
+        let e1 = TransitionError::InvalidTransition {
+            from: "Liquidated",
+            event: "DepositCollateral",
+            to: "Nominal",
+        };
+        assert_eq!(
+            e1.to_string(),
+            "invalid transition: Liquidated --DepositCollateral--> Nominal"
+        );
+        let boxed: Box<dyn Error> = Box::new(e1);
+        assert!(boxed.to_string().contains("Liquidated"));
+
+        let e2 = TransitionError::GuardFailed("ratio_bps < 500");
+        assert_eq!(e2.to_string(), "guard failed: ratio_bps < 500");
+
+        let e3 = TransitionError::InvariantViolation("ratio_bps >= 500");
+        assert_eq!(e3.to_string(), "invariant violation: ratio_bps >= 500");
+    }
+
+    #[test]
+    fn static_meta_works_for_concrete_and_generic_machines() {
+        let meta = MarginState::meta();
+        assert_eq!(meta, &MarginState::META);
+        assert_eq!(meta.name, "MarginState");
+        assert_eq!(meta.states.len(), 3);
+        assert_eq!(meta.states[0], StateMeta { name: "Nominal", terminal: false });
+        assert_eq!(meta.states[2], StateMeta { name: "Liquidated", terminal: true });
+        assert_eq!(meta.transitions.len(), 4);
+        assert_eq!(
+            meta.transitions[0],
+            TransitionMeta {
+                from: "Nominal",
+                event: "DropBelowMaintenance",
+                to: "MarginCall",
+                guard: Some("ratio_bps < 500"),
+            }
+        );
+        assert_eq!(
+            meta.transitions[1],
+            TransitionMeta {
+                from: "Nominal",
+                event: "ForceLiquidate",
+                to: "Liquidated",
+                guard: None,
+            }
+        );
+
+        // Generic std machine metadata works identically
+        let rmeta = Retrying::<String, u16>::meta();
+        assert_eq!(rmeta.name, "Retrying");
+        assert!(rmeta.states.iter().any(|s| s.name == "Succeeded" && s.terminal));
+        assert!(rmeta.transitions.iter().any(|t| t.event == "TransientErr" && t.guard == Some("attempt < 3")));
+    }
+
+    #[test]
+    fn transition_audited_returns_record_with_spec_hash_and_propagates_errors() {
+        let s = MarginState::Nominal { ratio_bps: 400 };
+        let (next, rec) = s
+            .transition_audited(
+                MarginStateEvent::DropBelowMaintenance,
+                MarginState::MarginCall { ratio_bps: 400 },
+            )
+            .expect("valid guarded transition");
+        assert_eq!(next, MarginState::MarginCall { ratio_bps: 400 });
+        assert_eq!(
+            rec,
+            TransitionRecord {
+                machine: "MarginState",
+                from: "Nominal",
+                event: "DropBelowMaintenance",
+                to: "MarginCall",
+                spec_hash: SPEC_HASH,
+            }
+        );
+
+        // Guard failure propagates cleanly
+        let err = next
+            .transition_audited(
+                MarginStateEvent::DepositCollateral,
+                MarginState::Nominal { ratio_bps: 600 },
+            )
+            .unwrap_err();
+        assert_eq!(err, TransitionError::GuardFailed("ratio_bps >= 500"));
+
+        // Generic std machine audited transition works too
+        let (inflight, rrec) = Retrying::<String, u16>::Idle
+            .transition_audited(
+                RetryingEvent::Start,
+                Retrying::InFlight { req: "ping".to_string(), attempt: 1 },
+            )
+            .expect("retrying start");
+        assert_eq!(inflight.state_name(), "InFlight");
+        assert_eq!(rrec.machine, "Retrying");
+        assert_eq!(rrec.from, "Idle");
+        assert_eq!(rrec.event, "Start");
+        assert_eq!(rrec.to, "InFlight");
+        assert_eq!(rrec.spec_hash, SPEC_HASH);
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("specc_meta_audit_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("margin.rs");
+    let bin_path = tmp.join("margin_bin");
+    fs::write(&rs_path, rs).unwrap();
+
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "meta/audit tests failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn inspect_json_emits_valid_schema_and_escapes_strings() {
+    let spec = r#"
+use std::resilience::Retrying;
+
+type PriceTicks = i64;
+
+type Config {
+    max_ticks: PriceTicks,
+}
+
+fn is_positive(x: PriceTicks) -> bool = x > 0;
+
+enum Gate {
+    Closed -> Open on Unlock,
+    Open { limit: PriceTicks } -> Closed on Lock when limit > 0,
+    Retired -> !,
+    * -> Retired on Retire,
+}
+
+system Facility {
+    cfg: Config,
+    gate: Gate = Closed,
+    retry: Retrying<String, u16> = Idle,
+
+    atomic CloseGate {
+        gate: Open -> Closed on Lock;
+    }
+}
+
+invariant Facility {
+    !(gate == Retired);
+}
+
+fn calc_fee(ticks: PriceTicks) -> i64 implement;
+async effect notify_ops(msg: String) -> Result<(), String> implement;
+"#;
+
+    let json_text = inspect_source_json(spec).expect("inspect_source_json");
+    let tmp = std::env::temp_dir().join("specc_inspect_json_test");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let json_path = tmp.join("inspect.json");
+    fs::write(&json_path, &json_text).unwrap();
+
+    let py_check = r#"
+import json, sys
+with open(sys.argv[1]) as f:
+    data = json.load(f)
+
+assert isinstance(data["spec_hash"], str) and len(data["spec_hash"]) == 16
+assert data["type_aliases"] == [{"name": "PriceTicks", "target": "i64", "module": None}]
+assert [t["name"] for t in data["types"]] == ["Config"]
+
+machine_names = [m["name"] for m in data["machines"]]
+assert "Gate" in machine_names
+assert "Retrying" in machine_names
+# Unused std::resilience machines must NOT leak into inspect output
+assert "Bulkhead" not in machine_names
+
+gate = next(m for m in data["machines"] if m["name"] == "Gate")
+assert any(s["name"] == "Retired" and s["terminal"] is True for s in gate["states"])
+assert any(t["from"] == "Open" and t["event"] == "Lock" and t["to"] == "Closed" and t["guard"] == "limit > 0" for t in gate["transitions"])
+
+assert len(data["systems"]) == 1
+assert data["systems"][0]["atomics"][0]["name"] == "CloseGate"
+assert len(data["invariants"]) >= 1
+assert [fn["name"] for fn in data["pure_fns"]] == ["is_positive"]
+assert len(data["holes"]) == 2
+assert data["holes"][0] == {
+    "kind": "fn",
+    "is_async": False,
+    "name": "calc_fee",
+    "params": [{"name": "ticks", "ty": "PriceTicks"}],
+    "ret_ty": "i64",
+}
+assert data["holes"][1]["kind"] == "effect"
+assert data["holes"][1]["is_async"] is True
+"#;
+    let out = Command::new("python3")
+        .args(["-c", py_check])
+        .arg(&json_path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "JSON validation failed:\nstderr: {}\njson:\n{}",
+        String::from_utf8_lossy(&out.stderr),
+        json_text
+    );
+
+    // Multi-file inspect on ibkr_order_entry
+    let ibkr_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ibkr_order_entry/order_entry.spec");
+    let ibkr_json = inspect_file_json(&ibkr_path).expect("inspect ibkr");
+    let ibkr_json_path = tmp.join("ibkr.json");
+    fs::write(&ibkr_json_path, &ibkr_json).unwrap();
+    let py_ibkr = Command::new("python3")
+        .args([
+            "-c",
+            "import json, sys; d = json.load(open(sys.argv[1])); names = {m['name'] for m in d['machines']}; assert {'CampaignPosition', 'Connection', 'IbkrLink'}.issubset(names)",
+        ])
+        .arg(&ibkr_json_path)
+        .output()
+        .unwrap();
+    assert!(
+        py_ibkr.status.success(),
+        "ibkr inspect JSON validation failed:\n{}",
+        String::from_utf8_lossy(&py_ibkr.stderr)
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -38,7 +38,11 @@ specc test --target python examples/ibkr_order_entry/order_entry.spec
 
 # Build generated Rust or Python + scaffold starter Holes (won't overwrite existing holes)
 specc build examples/webhook_retrying.spec -o src/gen_spec.rs --holes src/holes.rs
+specc build examples/webhook_retrying.spec --serde -o src/gen_spec.rs
 specc build examples/webhook_retrying.spec --target python -o gen_spec.py --holes holes.py
+
+# Inspect a spec's state machines, types, invariants, and holes as JSON
+specc inspect examples/coordinated_intersection.spec --json
 
 # Verify a generated file matches its .spec and was not manually edited (dual spec-hash + body-hash)
 specc build --check examples/webhook_retrying.spec -o src/gen_spec.rs
@@ -53,8 +57,8 @@ specc std resilience
 | Primitive | Role |
 | :--- | :--- |
 | `use` | Rust-style imports from embedded `std::*` or local `self::*` / `super::*` `.spec` modules |
-| `type` | Domain data structures (`pub struct`) |
-| `enum` | State machines with per-state typed payloads (`pub enum` + `Event` + `transition()`) |
+| `type` | Domain data structures (`pub struct`) and type aliases (`type Name = TargetType;`) |
+| `enum` | State machines with per-state typed payloads (`pub enum` + `Event` + `META` + `transition()` / `transition_audited()`) |
 | `->` / `-> !` | Allowed state transitions and terminal states (`is_terminal()`) |
 | `on` | Event that triggers a transition |
 | `when` | Guard condition compiled into `transition()` |
@@ -162,7 +166,7 @@ See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world
 │   └── ops.spec                 # GracefulShutdown, FeatureFlag
 ├── examples/                    # 11 end-to-end tested .spec programs
 ├── src/
-│   ├── main.rs                  # CLI (`specc check` / `specc build`)
+│   ├── main.rs                  # CLI (`specc check` / `verify` / `build` / `inspect` / `test`)
 │   ├── lib.rs                   # Library entrypoints
 │   ├── ast.rs                   # AST / IR definitions
 │   ├── lexer.rs                 # Tokenizer
@@ -170,7 +174,8 @@ See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world
 │   ├── loader.rs                # Embedded std + local `use` module loader
 │   ├── check.rs                 # State-graph & cross-module validator
 │   ├── verify.rs                # Static BFS model checker (`specc verify`)
-│   ├── codegen.rs               # Rust codegen (`--target rust`)
+│   ├── inspect.rs               # Zero-dependency JSON spec introspection (`specc inspect`)
+│   ├── codegen.rs               # Rust codegen (`--target rust`, opt-in `--serde`, FSM `META` & `transition_audited`)
 │   └── codegen_python.rs        # Python 3.11+ codegen (`--target python`)
 └── tests/
     ├── cli_tests.rs             # CLI tests (check, build --holes, test, new, std)

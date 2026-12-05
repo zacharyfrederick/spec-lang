@@ -10,20 +10,26 @@ Now that you've built a working project, here is the complete reference for type
 
 | `spec-lang` Type | Generated Rust Type |
 | :--- | :--- |
-| `bool`, `u8`, `u16`, `u32`, `u64`, `usize`, `i64`, `f64`, `String`, `()` | Identical Rust types |
+| `bool`, `u8`, `u16`, `u32`, `u64`, `u128`, `usize`, `i8`, `i16`, `i32`, `i64`, `i128`, `isize`, `f32`, `f64`, `String`, `()` | Identical Rust types |
 | `Option<T>`, `Result<T, E>`, `Vec<T>` | Identical Rust types |
 | `Map<K, V>` | `std::collections::BTreeMap<K, V>` |
 | `Set<T>` | `std::collections::BTreeSet<T>` |
 
-Declare plain data structs with `type`:
+Declare plain data structs with `type Name { ... }`, or define **type aliases** with `type Name = TargetType;` for domain-specific units (such as scaled fixed-point integers or named collection types):
 
 ```rust
+type PriceTicks = i64;
+type UsdcMicros = i128;
+
 type OrderRequest {
     item_id: String,
     qty: u64,
-    unit_price: f64,
+    limit_price: PriceTicks,
+    notional: UsdcMicros,
 }
 ```
+
+Type aliases compile to `pub type Name = ...;` in Rust (mapping `Map<` and `Set<` to `BTreeMap<` and `BTreeSet<`) and `Name = ...` in Python, and can be imported across modules with `use` and used anywhere a type expression is accepted.
 
 ---
 
@@ -122,9 +128,28 @@ You instantiate a generic machine inside a `system` (Chapter 4) by supplying con
 | :--- | :--- |
 | `pub enum Foo { ... }` | Tagged union (`#[derive(Debug, Clone, PartialEq)]`) |
 | `pub enum FooEvent { ... }` | Copyable event tag enum with `.name(self) -> &'static str` |
+| `Foo::META` / `Foo::meta() -> &'static MachineMeta` | Compile-time static state-graph reflection (`StateMeta` + `TransitionMeta`) for visualizers and inspectors |
 | `Foo::state_name(&self) -> &'static str` | Current variant name |
 | `Foo::is_terminal(&self) -> bool` | `true` for `-> !` variants |
 | `Foo::transition(self, event, next) -> Result<Self, TransitionError>` | Enforces legal edge, `when` guard, state & transition invariants |
-| `pub enum TransitionError` | `InvalidTransition { from, event, to }`, `GuardFailed(&'static str)`, `InvariantViolation(&'static str)` |
+| `Foo::transition_audited(self, event, next) -> Result<(Self, TransitionRecord), TransitionError>` | Delegates to `transition(...)` and returns a `TransitionRecord` stamped with `SPEC_HASH` for audit logs |
+| `pub enum TransitionError` | Implements `std::fmt::Display` and `std::error::Error`; variants `InvalidTransition { from, event, to }`, `GuardFailed(&'static str)`, `InvariantViolation(&'static str)` |
+
+Every generated Rust file also exports four zero-dependency reflection and audit structs—`StateMeta`, `TransitionMeta`, `MachineMeta`, and `TransitionRecord`—so runtime state-machine inspectors and tamper-evident audit logs can query the exact spec graph without parsing `.spec` files at runtime:
+
+```rust
+let meta = CircuitBreaker::meta();
+assert_eq!(meta.name, "CircuitBreaker");
+
+let (opened, record) = CircuitBreaker::Closed { failures: 4 }.transition_audited(
+    CircuitBreakerEvent::Failure,
+    CircuitBreaker::Open { opens_at: 200 },
+)?;
+assert_eq!(record.machine, "CircuitBreaker");
+assert_eq!(record.from, "Closed");
+assert_eq!(record.event, "Failure");
+assert_eq!(record.to, "Open");
+assert_eq!(record.spec_hash, SPEC_HASH);
+```
 
 Next: [Chapter 4: Systems, `specc verify`, and `atomic` Coordination →](04_systems_atomics_and_verification.md)

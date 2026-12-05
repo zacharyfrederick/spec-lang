@@ -15,6 +15,7 @@ pub struct SpecFile {
 pub enum Item {
     Use(UseDecl),
     Type(TypeDef),
+    TypeAlias(TypeAliasDef),
     Enum(EnumDef),
     System(SystemDef),
     Invariant(InvariantDef),
@@ -41,6 +42,13 @@ pub struct Field {
 pub struct TypeDef {
     pub name: String,
     pub fields: Vec<Field>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeAliasDef {
+    pub name: String,
+    pub target: String,
     pub span: Span,
 }
 

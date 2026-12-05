@@ -14,6 +14,8 @@ fn cli_help_version_and_std() {
     assert!(stdout.contains("specc"));
     assert!(stdout.contains("check"));
     assert!(stdout.contains("build"));
+    assert!(stdout.contains("--serde"));
+    assert!(stdout.contains("inspect"));
     assert!(stdout.contains("test"));
     assert!(stdout.contains("new"));
     assert!(stdout.contains("std"));
@@ -296,4 +298,96 @@ fn cli_build_check_detects_manual_edits_and_stale_specs() {
     );
 
     let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_build_serde_flag_and_python_rejection() {
+    let tmp = std::env::temp_dir().join("specc_cli_serde");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let spec = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/position.spec");
+    let out_rs = tmp.join("position_serde.rs");
+
+    // Default build has zero serde references
+    let default_out = specc().args(["build"]).arg(&spec).output().unwrap();
+    assert!(default_out.status.success());
+    assert!(!String::from_utf8_lossy(&default_out.stdout).contains("serde::"));
+
+    // `--serde` emits serde derives and passes `--check`
+    let serde_build = specc()
+        .args(["build", "--serde"])
+        .arg(&spec)
+        .arg("-o")
+        .arg(&out_rs)
+        .output()
+        .unwrap();
+    assert!(
+        serde_build.status.success(),
+        "specc build --serde failed: {}",
+        String::from_utf8_lossy(&serde_build.stderr)
+    );
+    let content = fs::read_to_string(&out_rs).unwrap();
+    assert!(content.contains("serde::Serialize, serde::Deserialize"));
+    assert!(content.contains("#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]\npub enum TransitionError"));
+
+    let sync_ok = specc()
+        .args(["build", "--check"])
+        .arg(&spec)
+        .arg("-o")
+        .arg(&out_rs)
+        .output()
+        .unwrap();
+    assert!(
+        sync_ok.status.success(),
+        "specc build --check failed on --serde output: {}",
+        String::from_utf8_lossy(&sync_ok.stderr)
+    );
+
+    // Combining `--serde` with `--target python` errors cleanly
+    let bad = specc()
+        .args(["build", "--target", "python", "--serde"])
+        .arg(&spec)
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad.stderr).contains("--serde"),
+        "stderr was: {}",
+        String::from_utf8_lossy(&bad.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn cli_inspect_outputs_valid_json() {
+    let coord =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/coordinated_intersection.spec");
+    let out = specc().args(["inspect", "--json"]).arg(&coord).output().unwrap();
+    assert!(
+        out.status.success(),
+        "specc inspect failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let py = Command::new("python3")
+        .args([
+            "-c",
+            "import json, sys; d = json.loads(sys.argv[1]); assert d['machines'][0]['name'] == 'TrafficLight'; assert len(d['systems'][0]['atomics']) == 4",
+            &stdout,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py.status.success(),
+        "inspect output was not valid JSON:\nstderr: {}\nstdout:\n{}",
+        String::from_utf8_lossy(&py.stderr),
+        stdout
+    );
+
+    // Default (without explicit --json flag) also outputs JSON
+    let out_default = specc().args(["inspect"]).arg(&coord).output().unwrap();
+    assert!(out_default.status.success());
+    assert_eq!(out_default.stdout, out.stdout);
 }

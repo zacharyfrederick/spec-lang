@@ -170,7 +170,34 @@ Here is how each `spec-lang` construct maps to Python:
 
 ---
 
-## 5. The Human + LLM Iteration Loop
+## 5. Opt-In `serde` Serialization & Static JSON Introspection
+
+### Opt-In `--serde` Builds (Rust)
+
+By default, `specc build` emits 100% zero-dependency Rust so standalone `rustc --edition=2024 --test` works offline with no crates. When your application serializes generated states across an API, WebSocket, or WASM boundary, pass `--serde`:
+
+```bash
+specc build examples/ibkr_order_entry/order_entry.spec --serde -o src/gen_spec.rs
+```
+
+With `--serde` enabled (Rust target only):
+- `type` structs, `enum` state machines, `<Enum>Event` tags, and `system` structs derive `serde::Serialize, serde::Deserialize` (across both the root module and imported submodules).
+- `TransitionError`, `StateMeta`, `TransitionMeta`, `MachineMeta`, and `TransitionRecord` derive `serde::Serialize` only (preserving `'static` string slices cleanly).
+- `specc build --check` continues to verify both `spec-hash` and `body-hash` on `--serde` output.
+
+### Machine-Readable Spec Introspection (`specc inspect --json`)
+
+External tools—such as live state-machine inspectors, documentation generators, or CI policy checks—can extract the complete validated spec graph as JSON with zero dependencies:
+
+```bash
+specc inspect examples/ibkr_order_entry/order_entry.spec --json
+```
+
+The JSON output includes `spec_hash`, `type_aliases`, `types`, `machines` (states with `terminal` flags and transitions with `from`/`event`/`to`/`guard`), `systems` (fields and `atomic` steps), `invariants`, `pure_fns`, and `holes` (`kind`, `is_async`, `name`, `params`, `ret_ty`).
+
+---
+
+## 6. The Human + LLM Iteration Loop
 
 1. **Edit `.spec` first**—never ask an LLM to "just add a state" in Rust.
 2. Run `specc check`, `specc verify`, and `specc build app.spec -o src/gen_spec.rs --holes src/holes.rs`.

@@ -82,7 +82,7 @@ impl Parser {
             if self.is_ident("use") {
                 items.push(Item::Use(self.parse_use()?));
             } else if self.is_ident("type") {
-                items.push(Item::Type(self.parse_type()?));
+                items.push(self.parse_type_or_alias()?);
             } else if self.is_ident("enum") {
                 items.push(Item::Enum(self.parse_enum()?));
             } else if self.is_ident("system") {
@@ -198,11 +198,18 @@ impl Parser {
         Ok(fields)
     }
 
-    fn parse_type(&mut self) -> Result<TypeDef, String> {
+    fn parse_type_or_alias(&mut self) -> Result<Item, String> {
         let span = self.expect_kw("type")?;
         let (name, _) = self.expect_ident()?;
-        let fields = self.parse_fields_braced()?;
-        Ok(TypeDef { name, fields, span })
+        if self.peek().kind == TokenKind::Eq {
+            self.bump();
+            let target = self.parse_type_expr()?;
+            self.expect_kind(TokenKind::Semi)?;
+            Ok(Item::TypeAlias(TypeAliasDef { name, target, span }))
+        } else {
+            let fields = self.parse_fields_braced()?;
+            Ok(Item::Type(TypeDef { name, fields, span }))
+        }
     }
 
     fn parse_enum(&mut self) -> Result<EnumDef, String> {

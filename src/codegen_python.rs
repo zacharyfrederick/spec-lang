@@ -44,9 +44,10 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
         writeln!(out).unwrap();
     }
 
-    // Build global indices for enums, types, and invariants
+    // Build global indices for enums, types, type aliases, and invariants
     let mut enum_map: HashMap<&str, &EnumDef> = HashMap::new();
     let mut type_map: HashMap<&str, &TypeDef> = HashMap::new();
+    let mut type_aliases: HashMap<&str, &str> = HashMap::new();
     let mut invariants_by_target: HashMap<&str, Vec<&InvariantClause>> = HashMap::new();
 
     for file in &all_files {
@@ -57,6 +58,9 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
                 }
                 Item::Type(t) => {
                     type_map.insert(t.name.as_str(), t);
+                }
+                Item::TypeAlias(ta) => {
+                    type_aliases.insert(ta.name.as_str(), ta.target.as_str());
                 }
                 Item::Invariant(inv) => {
                     let entry = invariants_by_target.entry(inv.target.as_str()).or_default();
@@ -69,7 +73,7 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
         }
     }
 
-    // Emit types, pure functions, enums, and systems in dependency order (deduplicating by name)
+    // Emit type aliases, types, pure functions, enums, and systems in dependency order (deduplicating by name)
     let mut emitted_types = HashSet::new();
     let mut emitted_fns = HashSet::new();
     let mut emitted_enums = HashSet::new();
@@ -78,6 +82,9 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
     for file in &all_files {
         for item in &file.items {
             match item {
+                Item::TypeAlias(ta) if emitted_types.insert(ta.name.as_str()) => {
+                    writeln!(out, "{} = {}\n", ta.name, map_py_type(&ta.target)).unwrap();
+                }
                 Item::Type(t) if emitted_types.insert(t.name.as_str()) => {
                     emit_py_type(&mut out, t);
                 }
@@ -96,7 +103,7 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
                         .get(s.name.as_str())
                         .map(|v| v.as_slice())
                         .unwrap_or(&[]);
-                    emit_py_system(&mut out, s, clauses, &enum_map, &type_map);
+                    emit_py_system(&mut out, s, clauses, &enum_map, &type_map, &type_aliases);
                 }
                 _ => {}
             }
@@ -202,7 +209,8 @@ fn emit_py_pure_fn(out: &mut String, f: &PureFnDef) {
 fn rewrite_py_pure_expr(expr: &str) -> String {
     let mut s = expr.to_string();
     for ty in [
-        "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "f32", "f64",
+        "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
+        "f32", "f64",
     ] {
         s = s.replace(&format!(" as {}", ty), "");
     }
@@ -407,6 +415,7 @@ fn emit_py_system(
     invariants: &[&InvariantClause],
     enum_map: &HashMap<&str, &EnumDef>,
     type_map: &HashMap<&str, &TypeDef>,
+    type_aliases: &HashMap<&str, &str>,
 ) {
     writeln!(out, "@dataclass").unwrap();
     writeln!(out, "class {}:", s.name).unwrap();
@@ -419,7 +428,8 @@ fn emit_py_system(
     let mut params = Vec::new();
     let mut field_inits = Vec::new();
     for f in &s.fields {
-        let base_ty = f.ty.split('<').next().unwrap_or(&f.ty);
+        let resolved_ty = resolve_py_alias_ty(&f.ty, type_aliases);
+        let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
         let is_unit_initial = f.initial.as_ref().is_some_and(|init_name| {
             enum_map
                 .get(base_ty)
@@ -459,7 +469,7 @@ fn emit_py_system(
     for clause in invariants {
         if let InvariantClause::Global { expr, .. } = clause {
             had_inv = true;
-            let rewritten = rewrite_py_system_expr(expr, s, enum_map, type_map);
+            let rewritten = rewrite_py_system_expr(expr, s, enum_map, type_map, type_aliases);
             let escaped = expr.replace('\"', "\\\"");
             writeln!(
                 out,
@@ -480,7 +490,8 @@ fn emit_py_system(
         let mut extra_params = Vec::new();
         for step in &atomic.steps {
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
-            let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
+            let resolved_ty = resolve_py_alias_ty(&field.ty, type_aliases);
+            let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let is_unit_target = enum_map
                 .get(base_ty)
                 .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
@@ -504,7 +515,8 @@ fn emit_py_system(
         writeln!(out, "        candidate = replace(self)").unwrap();
         for step in &atomic.steps {
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
-            let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
+            let resolved_ty = resolve_py_alias_ty(&field.ty, type_aliases);
+            let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_snake = to_snake_case(base_ty);
             let is_unit_target = enum_map
                 .get(base_ty)
@@ -615,11 +627,13 @@ fn rewrite_py_system_expr(
     s: &SystemDef,
     enum_map: &HashMap<&str, &EnumDef>,
     type_map: &HashMap<&str, &TypeDef>,
+    type_aliases: &HashMap<&str, &str>,
 ) -> String {
     let mut field_to_enum: HashMap<&str, &EnumDef> = HashMap::new();
     let mut variant_to_enum: HashMap<&str, &str> = HashMap::new();
     for f in &s.fields {
-        let base_ty = f.ty.split('<').next().unwrap_or(&f.ty);
+        let resolved_ty = resolve_py_alias_ty(&f.ty, type_aliases);
+        let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
         if let Some(e) = enum_map.get(base_ty) {
             field_to_enum.insert(f.name.as_str(), *e);
             for v in &e.variants {
@@ -633,7 +647,8 @@ fn rewrite_py_system_expr(
     let mut struct_field_to_enum: HashMap<&str, &EnumDef> = HashMap::new();
     for t in type_map.values() {
         for f in &t.fields {
-            let base_ty = f.ty.split('<').next().unwrap_or(&f.ty);
+            let resolved_ty = resolve_py_alias_ty(&f.ty, type_aliases);
+            let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             if let Some(e) = enum_map.get(base_ty) {
                 struct_field_to_enum.insert(f.name.as_str(), *e);
             }
@@ -647,14 +662,20 @@ fn rewrite_py_system_expr(
         &struct_field_to_enum,
         enum_map,
         &variant_to_enum,
+        type_aliases,
         &[],
     );
     to_py_bool_ops(&py_expr)
 }
 
-fn py_iter_suffix(s: &SystemDef, field_name: &str) -> &'static str {
+fn py_iter_suffix(
+    s: &SystemDef,
+    field_name: &str,
+    type_aliases: &HashMap<&str, &str>,
+) -> &'static str {
     if let Some(f) = s.fields.iter().find(|f| f.name == field_name) {
-        if f.ty.starts_with("Map<") {
+        let resolved_ty = resolve_py_alias_ty(&f.ty, type_aliases);
+        if resolved_ty.starts_with("Map<") {
             return ".values()";
         }
     }
@@ -668,6 +689,7 @@ fn rewrite_py_system_expr_bound(
     struct_field_to_enum: &HashMap<&str, &EnumDef>,
     enum_map: &HashMap<&str, &EnumDef>,
     variant_to_enum: &HashMap<&str, &str>,
+    type_aliases: &HashMap<&str, &str>,
     bound_vars: &[String],
 ) -> String {
     let mut out = String::new();
@@ -686,7 +708,7 @@ fn rewrite_py_system_expr_bound(
             // `forall <var> in <col> { <body> }`
             if ident == "forall" {
                 if let Some((var, col, body, next_i)) = parse_forall(&chars, i) {
-                    let suffix = py_iter_suffix(s, &col);
+                    let suffix = py_iter_suffix(s, &col, type_aliases);
                     let mut nb = bound_vars.to_vec();
                     nb.push(var.clone());
                     let inner = rewrite_py_system_expr_bound(
@@ -696,6 +718,7 @@ fn rewrite_py_system_expr_bound(
                         struct_field_to_enum,
                         enum_map,
                         variant_to_enum,
+                        type_aliases,
                         &nb,
                     );
                     out.push_str(&format!("all(({}) for {} in self.{}{})", inner, var, col, suffix));
@@ -708,7 +731,7 @@ fn rewrite_py_system_expr_bound(
             // `sum(<var> in <col> [where <pred>] => <body>)`
             if ident == "sum" {
                 if let Some((var, col, pred, body, next_i)) = parse_sum_binder(&chars, i) {
-                    let suffix = py_iter_suffix(s, &col);
+                    let suffix = py_iter_suffix(s, &col, type_aliases);
                     let mut nb = bound_vars.to_vec();
                     nb.push(var.clone());
                     let inner_body = rewrite_py_system_expr_bound(
@@ -718,6 +741,7 @@ fn rewrite_py_system_expr_bound(
                         struct_field_to_enum,
                         enum_map,
                         variant_to_enum,
+                        type_aliases,
                         &nb,
                     );
                     if let Some(p) = pred {
@@ -728,6 +752,7 @@ fn rewrite_py_system_expr_bound(
                             struct_field_to_enum,
                             enum_map,
                             variant_to_enum,
+                            type_aliases,
                             &nb,
                         );
                         out.push_str(&format!(
@@ -749,7 +774,7 @@ fn rewrite_py_system_expr_bound(
             // `count(<var> in <col> where <pred>)`
             if ident == "count" {
                 if let Some((var, col, pred, next_i)) = parse_count_binder(&chars, i) {
-                    let suffix = py_iter_suffix(s, &col);
+                    let suffix = py_iter_suffix(s, &col, type_aliases);
                     let mut nb = bound_vars.to_vec();
                     nb.push(var.clone());
                     let inner_pred = rewrite_py_system_expr_bound(
@@ -759,6 +784,7 @@ fn rewrite_py_system_expr_bound(
                         struct_field_to_enum,
                         enum_map,
                         variant_to_enum,
+                        type_aliases,
                         &nb,
                     );
                     out.push_str(&format!(
@@ -872,6 +898,19 @@ fn to_py_bool_ops(expr: &str) -> String {
     out
 }
 
+fn resolve_py_alias_ty<'a>(ty: &'a str, aliases: &HashMap<&'a str, &'a str>) -> &'a str {
+    let mut seen = HashSet::new();
+    let mut curr = ty.trim();
+    while seen.insert(curr) {
+        if let Some(&next) = aliases.get(curr) {
+            curr = next.trim();
+        } else {
+            break;
+        }
+    }
+    curr
+}
+
 fn map_py_type(ty: &str) -> String {
     let ty = ty.trim();
     if ty == "()" {
@@ -894,9 +933,8 @@ fn map_py_type(ty: &str) -> String {
         }
     } else {
         match ty {
-            "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "isize" => {
-                "int".to_string()
-            }
+            "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "i8" | "i16" | "i32" | "i64"
+            | "i128" | "isize" => "int".to_string(),
             "f32" | "f64" => "float".to_string(),
             "String" => "str".to_string(),
             "bool" => "bool".to_string(),

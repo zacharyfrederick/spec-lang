@@ -50,6 +50,9 @@ fn check_file_with_modules(
     let mut local_enums: HashMap<&str, &EnumDef> = HashMap::new();
     let mut all_enums: HashMap<&str, &EnumDef> = HashMap::new();
     let mut systems: HashMap<&str, &SystemDef> = HashMap::new();
+    let mut local_types: HashSet<&str> = HashSet::new();
+    let mut type_aliases: HashMap<&str, &str> = HashMap::new();
+    let mut local_aliases: Vec<&TypeAliasDef> = Vec::new();
 
     // Resolve `use` declarations first
     for item in &file.items {
@@ -73,6 +76,10 @@ fn check_file_with_modules(
                         Item::Type(t) if &t.name == name => {
                             found = true;
                         }
+                        Item::TypeAlias(ta) if &ta.name == name => {
+                            type_aliases.insert(ta.name.as_str(), ta.target.as_str());
+                            found = true;
+                        }
                         Item::System(s) if &s.name == name => {
                             found = true;
                         }
@@ -94,6 +101,24 @@ fn check_file_with_modules(
 
     for item in &file.items {
         match item {
+            Item::Type(t) => {
+                if !local_types.insert(t.name.as_str()) {
+                    diags.push(Diagnostic {
+                        message: format!("Duplicate type '{}'", t.name),
+                        span: t.span.clone(),
+                    });
+                }
+            }
+            Item::TypeAlias(ta) => {
+                if !local_types.insert(ta.name.as_str()) {
+                    diags.push(Diagnostic {
+                        message: format!("Duplicate type '{}'", ta.name),
+                        span: ta.span.clone(),
+                    });
+                }
+                type_aliases.insert(ta.name.as_str(), ta.target.as_str());
+                local_aliases.push(ta);
+            }
             Item::Enum(e) => {
                 if local_enums.insert(e.name.as_str(), e).is_some() {
                     diags.push(Diagnostic {
@@ -115,6 +140,26 @@ fn check_file_with_modules(
         }
     }
 
+    for ta in &local_aliases {
+        let mut seen = HashSet::new();
+        seen.insert(ta.name.as_str());
+        let mut curr = ta.target.split('<').next().unwrap_or(&ta.target).trim();
+        loop {
+            if !seen.insert(curr) {
+                diags.push(Diagnostic {
+                    message: format!("Cyclic type alias '{}'", ta.name),
+                    span: ta.span.clone(),
+                });
+                break;
+            }
+            if let Some(&next) = type_aliases.get(curr) {
+                curr = next.split('<').next().unwrap_or(next).trim();
+            } else {
+                break;
+            }
+        }
+    }
+
     for e in local_enums.values() {
         check_enum(e, &mut diags);
     }
@@ -122,7 +167,7 @@ fn check_file_with_modules(
     for s in systems.values() {
         for field in &s.fields {
             if let Some(init) = &field.initial {
-                let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
+                let base_ty = resolve_alias_base(&field.ty, &type_aliases);
                 if let Some(target_enum) = all_enums.get(base_ty) {
                     let exists = target_enum.variants.iter().any(|v| &v.name == init);
                     if !exists {
@@ -151,7 +196,7 @@ fn check_file_with_modules(
                     });
                     continue;
                 };
-                let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
+                let base_ty = resolve_alias_base(&field.ty, &type_aliases);
                 let Some(en) = all_enums.get(base_ty) else {
                     diags.push(Diagnostic {
                         message: format!(
@@ -337,4 +382,17 @@ fn check_enum_invariant(e: &EnumDef, inv: &InvariantDef, diags: &mut Vec<Diagnos
             InvariantClause::Global { .. } => {}
         }
     }
+}
+
+fn resolve_alias_base<'a>(ty: &'a str, aliases: &HashMap<&'a str, &'a str>) -> &'a str {
+    let mut seen = HashSet::new();
+    let mut curr = ty.split('<').next().unwrap_or(ty).trim();
+    while seen.insert(curr) {
+        if let Some(&next) = aliases.get(curr) {
+            curr = next.split('<').next().unwrap_or(next).trim();
+        } else {
+            break;
+        }
+    }
+    curr
 }

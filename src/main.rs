@@ -4,9 +4,13 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 
 use spec_lang::ast::Item;
-use spec_lang::codegen::{generate_holes_scaffold, generate_rust_package};
+use spec_lang::codegen::{
+    CodegenOptions, generate_holes_scaffold, generate_rust_package,
+    generate_rust_package_with_options,
+};
 use spec_lang::codegen_python::{generate_python_holes_scaffold, generate_python_package};
 use spec_lang::hash::{compute_spec_hash, verify_generated_sync};
+use spec_lang::inspect::inspect_package_json;
 use spec_lang::loader::{STD_MODULES, std_module_source};
 use spec_lang::{check_file, compile_file_to_python, compile_file_to_rust, verify_file};
 
@@ -29,6 +33,7 @@ fn main() {
         "check" => cmd_check(&args[1..]),
         "verify" => cmd_verify(&args[1..]),
         "build" => cmd_build(&args[1..]),
+        "inspect" => cmd_inspect(&args[1..]),
         "test" => cmd_test(&args[1..]),
         "new" => cmd_new(&args[1..]),
         "std" => cmd_std(&args[1..]),
@@ -52,10 +57,13 @@ COMMANDS:
     verify <path>...           Model-check finite systems & print counterexample traces
     build <file.spec> [OPTS]   Compile a .spec file to Rust or Python
                                  --target <rust|python>  Codegen target (default: rust)
+                                 --serde                 Derive serde::Serialize/Deserialize (rust only)
                                  -o <out>                Write output to file (default: stdout)
                                  --check                 Verify <out> matches spec & was not hand-edited
                                  --holes <file>          Scaffold starter Holes (no overwrite)
                                  --force                 Overwrite existing --holes file
+    inspect <file.spec> [OPTS] Emit spec graph, types, invariants, and holes as JSON
+                                 --json                  Output pretty JSON (default)
     test <path>... [OPTS]      Compile .spec file(s) and run `rustc --test` (or `python3`)
                                  --target <rust|python>  Target to test (default: rust)
     new <name>                 Scaffold a ready-to-run Cargo crate wired to app.spec
@@ -209,7 +217,7 @@ fn cmd_verify(args: &[String]) {
 fn cmd_build(args: &[String]) {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "Usage: specc build <file.spec> [--target rust|python] [-o <output>] [--check] [--holes <holes>] [--force]"
+            "Usage: specc build <file.spec> [--target rust|python] [--serde] [-o <output>] [--check] [--holes <holes>] [--force]"
         );
         return;
     }
@@ -220,6 +228,7 @@ fn cmd_build(args: &[String]) {
     let mut holes_path: Option<PathBuf> = None;
     let mut force = false;
     let mut check_sync = false;
+    let mut serde = false;
 
     let mut i = 0;
     while i < args.len() {
@@ -256,6 +265,10 @@ fn cmd_build(args: &[String]) {
                 check_sync = true;
                 i += 1;
             }
+            "--serde" => {
+                serde = true;
+                i += 1;
+            }
             other if !other.starts_with('-') && input.is_none() => {
                 input = Some(PathBuf::from(other));
                 i += 1;
@@ -274,6 +287,11 @@ fn cmd_build(args: &[String]) {
 
     if target != "rust" && target != "python" {
         eprintln!("error: unsupported target '{}' (expected 'rust' or 'python')", target);
+        process::exit(2);
+    }
+
+    if serde && target != "rust" {
+        eprintln!("error: '--serde' is only supported for '--target rust'");
         process::exit(2);
     }
 
@@ -325,7 +343,7 @@ fn cmd_build(args: &[String]) {
     let generated = if target == "python" {
         generate_python_package(&pkg)
     } else {
-        generate_rust_package(&pkg)
+        generate_rust_package_with_options(&pkg, CodegenOptions { serde })
     };
 
     if let Some(path) = &out_path {
@@ -356,6 +374,44 @@ fn cmd_build(args: &[String]) {
             println!("scaffolded holes ({}): {}", target, hpath.display());
         }
     }
+}
+
+fn cmd_inspect(args: &[String]) {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc inspect <file.spec> [--json]");
+        return;
+    }
+
+    let mut input: Option<PathBuf> = None;
+    for arg in args {
+        match arg.as_str() {
+            "--json" => {}
+            other if !other.starts_with('-') && input.is_none() => {
+                input = Some(PathBuf::from(other));
+            }
+            other => {
+                eprintln!("error: unexpected argument '{}'", other);
+                process::exit(2);
+            }
+        }
+    }
+
+    let Some(input) = input else {
+        eprintln!("error: expected a .spec input file");
+        process::exit(2);
+    };
+
+    let pkg = match check_file(&input) {
+        Ok(p) => p,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("error [{}]: {}", input.display(), e);
+            }
+            process::exit(1);
+        }
+    };
+
+    print!("{}", inspect_package_json(&pkg));
 }
 
 fn cmd_test(args: &[String]) {
@@ -638,6 +694,7 @@ fn cmd_std(args: &[String]) {
                     }
                 }
                 Item::Type(t) => Some(t.name.clone()),
+                Item::TypeAlias(ta) => Some(ta.name.clone()),
                 _ => None,
             })
             .collect();

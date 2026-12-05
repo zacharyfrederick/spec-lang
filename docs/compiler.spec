@@ -3,8 +3,16 @@
 use std::flow::Approval;
 use std::resilience::Bulkhead;
 
+type SpecHash = String;
+
+type CodegenOptions {
+    serde: bool,
+}
+
 type Ir {
+    spec_hash: SpecHash,
     modules: Map<Name, ModuleDef>,
+    type_aliases: Map<Name, TypeAliasDef>,
     machines: Map<Name, MachineDef>,
     systems: Map<Name, SystemDef>,
     holes: Map<HoleId, HoleSpec>,
@@ -104,8 +112,9 @@ fn parse(source: SourceTree) -> Result<Ast, Vec<Diagnostic>> implement;
 fn load_modules(ast: Ast) -> Result<LoadedPackage, Vec<Diagnostic>> implement;
 fn check_semantics(pkg: LoadedPackage) -> Result<Ir, Vec<Diagnostic>> implement;
 fn model_check(ir: Ir) -> Result<ProofReport, Trace> implement;
-fn codegen_rust(ir: Ir) -> Scaffold implement;
+fn codegen_rust(ir: Ir, opts: CodegenOptions) -> Scaffold implement;
 fn codegen_python(ir: Ir) -> Scaffold implement;
+fn inspect_json(ir: Ir) -> String implement;
 fn verify_generated_sync(pkg: LoadedPackage, generated: Code) -> Result<(), Diagnostic> implement;
 fn slice_ir(ir: Ir, id: HoleId) -> IrSlice implement;
 
