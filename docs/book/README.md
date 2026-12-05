@@ -1,16 +1,17 @@
 # The `spec-lang` Book
 
-*A guide to compressing software into formal, human-readable specifications—and letting `rustc` and LLMs handle the rest.*
+*A progressive, hands-on guide to compressing software into formal, human-readable specifications—from a 6-line turnstile to a multi-file IBKR trading engine.*
 
 ## Table of Contents
 
-1. [Getting Started](01_getting_started.md) — Installing `specc`, creating your first project, and the human + LLM contract.
-2. [State Machines, Payloads, and Guards](02_state_machines_and_guards.md) — `type`, `enum`, `->` / `-> !`, `on`, `when`, and consuming Rust transitions.
-3. [Invariants and Collections](03_invariants_and_collections.md) — State invariants, transition invariants, `is Variant`, and `Map`/`Vec` invariants (`forall`, `sum`, `count`).
-4. [Systems, `atomic` Steps, and Model Checking](04_systems_atomics_and_verification.md) — Composing machines, finding bugs statically with `specc verify`, and coordinating with `atomic`.
-5. [Modules and the Standard Library (`std`)](05_modules_and_std.md) — Rust-style `use` imports, touring `std::resilience`, `std::sync`, `std::flow`, `std::net`, and `std::ops`, and multi-file projects.
-6. [Holes, `async effect`, and the LLM Workflow](06_holes_and_llm_workflow.md) — Drawing the `fn` / `effect` / `async effect` / `enum` boundary and iterating on real systems without drift.
+1. [Getting Started & Hello, Turnstile](01_getting_started.md) — Installing `specc`, writing your first 6-line state machine, intentionally breaking it with `specc check`, and inspecting the generated Rust.
+2. [Hands-On Tutorial: Building a Vending Machine](02_tutorial_vending_machine.md) — Step-by-step project adding payloads, `when` guards, `invariant`s, `implement;` holes, and real Rust `holes.rs` + `cargo test`.
+3. [State Machines, Payloads, and Generics](03_state_machines_and_guards.md) — Deep dive into `type`, `enum`, terminal `-> !`, generic machines (`Retrying<Req, Res>`), and Rust move semantics.
+4. [Invariants, `is Variant`, and Collection Logic](04_invariants_and_collections.md) — From simple state checks to `prev`/`next` transition invariants, eliminating shadow booleans with `is`, and relational `forall` / filtered `sum` / `count` over `Map`s.
+5. [Systems, `specc verify`, and `atomic` Coordination](05_systems_atomics_and_verification.md) — Catching a real concurrency bug in `Intersection` with static BFS model checking, then proving it safe with `atomic`.
+6. [Modules and the Standard Library (`std`)](06_modules_and_std.md) — Compressing 40 lines to 8 with `use std::*`, touring all 5 embedded `std` modules, and organizing multi-file specs.
+7. [Capstone: Holes, `async effect`, and a Real Multi-File System](07_holes_and_building_a_real_system.md) — Walking through `examples/ibkr_order_entry/`, drawing the `fn` / `effect` / `async effect` / `enum` boundary, and the Human + LLM workflow.
 
 ---
 
-*For a catalog of 12+ real-world examples (including multi-file trading and IBKR order entry systems), see [`docs/examples.md`](../examples.md).*
+*For the full catalog of runnable examples, see [`docs/examples.md`](../examples.md).*
