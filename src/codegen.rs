@@ -829,39 +829,101 @@ fn emit_system(
             )
             .unwrap();
         }
+        for req in &atomic.requires {
+            let rewritten =
+                rewrite_system_expr(&req.expr, s, enum_map, all_enums, type_map, type_aliases);
+            let escaped = escape_rust_str(&req.expr);
+            writeln!(
+                out,
+                "        if !({}) {{ return Err(TransitionError::GuardFailed(\"{}\")); }}",
+                rewritten, escaped
+            )
+            .unwrap();
+        }
+        if atomic.steps.is_empty() {
+            writeln!(out, "        self.check_invariants()?;").unwrap();
+            writeln!(out, "        Ok(())").unwrap();
+            writeln!(out, "    }}").unwrap();
+            continue;
+        }
         writeln!(out, "        let mut candidate = self.clone();").unwrap();
         for step in &atomic.steps {
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
             let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
-            let is_unit_target = enum_map
+            let target_variant = enum_map
                 .get(base_ty)
-                .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
-                .is_some_and(|v| v.fields.is_empty());
+                .and_then(|e| e.variants.iter().find(|v| v.name == step.to));
+            let is_unit_target = target_variant.is_some_and(|v| v.fields.is_empty());
+            let target_has_self_loop = target_variant.is_some_and(|v| {
+                v.transitions
+                    .iter()
+                    .any(|t| t.target == step.to && t.event == step.event)
+            });
             let next_expr = if is_unit_target {
                 format!("{}::{}", base_ty, step.to)
             } else {
                 format!("next_{}", step.field)
             };
-            writeln!(
-                out,
-                "        if candidate.{}.state_name() != \"{}\" {{",
-                step.field, step.from
-            )
-            .unwrap();
-            writeln!(
-                out,
-                "            return Err(TransitionError::InvalidTransition {{ from: candidate.{}.state_name(), event: \"{}\", to: \"{}\" }});",
-                step.field, step.event, step.to
-            )
-            .unwrap();
-            writeln!(out, "        }}").unwrap();
-            writeln!(
-                out,
-                "        candidate.{} = candidate.{}.transition({}Event::{}, {})?;",
-                step.field, step.field, base_ty, step.event, next_expr
-            )
-            .unwrap();
+            if step.is_wildcard() {
+                if !is_unit_target {
+                    writeln!(
+                        out,
+                        "        if {}.state_name() != \"{}\" {{",
+                        next_expr, step.to
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "            return Err(TransitionError::InvalidTransition {{ from: candidate.{}.state_name(), event: \"{}\", to: {}.state_name() }});",
+                        step.field, step.event, next_expr
+                    )
+                    .unwrap();
+                    writeln!(out, "        }}").unwrap();
+                }
+                if target_has_self_loop {
+                    writeln!(
+                        out,
+                        "        candidate.{} = candidate.{}.transition({}Event::{}, {})?;",
+                        step.field, step.field, base_ty, step.event, next_expr
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        out,
+                        "        if candidate.{}.state_name() != \"{}\" {{",
+                        step.field, step.to
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "            candidate.{} = candidate.{}.transition({}Event::{}, {})?;",
+                        step.field, step.field, base_ty, step.event, next_expr
+                    )
+                    .unwrap();
+                    writeln!(out, "        }}").unwrap();
+                }
+            } else {
+                writeln!(
+                    out,
+                    "        if candidate.{}.state_name() != \"{}\" {{",
+                    step.field, step.from
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "            return Err(TransitionError::InvalidTransition {{ from: candidate.{}.state_name(), event: \"{}\", to: \"{}\" }});",
+                    step.field, step.event, step.to
+                )
+                .unwrap();
+                writeln!(out, "        }}").unwrap();
+                writeln!(
+                    out,
+                    "        candidate.{} = candidate.{}.transition({}Event::{}, {})?;",
+                    step.field, step.field, base_ty, step.event, next_expr
+                )
+                .unwrap();
+            }
         }
         writeln!(out, "        candidate.check_invariants()?;").unwrap();
         writeln!(out, "        *self = candidate;").unwrap();

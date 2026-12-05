@@ -512,44 +512,107 @@ fn emit_py_system(
             )
             .unwrap();
         }
+        for req in &atomic.requires {
+            let rewritten = rewrite_py_system_expr(&req.expr, s, enum_map, type_map, type_aliases);
+            let escaped = req.expr.replace('\"', "\\\"");
+            writeln!(
+                out,
+                "        if not ({}): raise TransitionError(\"GuardFailed: {}\")",
+                rewritten, escaped
+            )
+            .unwrap();
+        }
         writeln!(out, "        candidate = replace(self)").unwrap();
         for step in &atomic.steps {
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
             let resolved_ty = resolve_py_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_snake = to_snake_case(base_ty);
-            let is_unit_target = enum_map
+            let target_variant = enum_map
                 .get(base_ty)
-                .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
-                .is_some_and(|v| v.fields.is_empty());
+                .and_then(|e| e.variants.iter().find(|v| v.name == step.to));
+            let is_unit_target = target_variant.is_some_and(|v| v.fields.is_empty());
+            let target_has_self_loop = target_variant.is_some_and(|v| {
+                v.transitions
+                    .iter()
+                    .any(|t| t.target == step.to && t.event == step.event)
+            });
             let next_expr = if is_unit_target {
                 format!("{}{}()", base_ty, step.to)
             } else {
                 format!("next_{}", step.field)
             };
-            writeln!(
-                out,
-                "        if {}_state_name(candidate.{}) != \"{}\":",
-                en_snake, step.field, step.from
-            )
-            .unwrap();
-            writeln!(
-                out,
-                "            raise TransitionError(f\"InvalidTransition: {{{}_state_name(candidate.{})}} --{}--> {}\")",
-                en_snake, step.field, step.event, step.to
-            )
-            .unwrap();
-            writeln!(
-                out,
-                "        candidate.{} = transition_{}(candidate.{}, {}Event.{}, {})",
-                step.field,
-                en_snake,
-                step.field,
-                base_ty,
-                to_screaming_snake(&step.event),
-                next_expr
-            )
-            .unwrap();
+            if step.is_wildcard() {
+                if !is_unit_target {
+                    writeln!(
+                        out,
+                        "        if {}_state_name({}) != \"{}\":",
+                        en_snake, next_expr, step.to
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "            raise TransitionError(f\"InvalidTransition: {{{}_state_name(candidate.{})}} --{}--> {{{}_state_name({})}}\")",
+                        en_snake, step.field, step.event, en_snake, next_expr
+                    )
+                    .unwrap();
+                }
+                if target_has_self_loop {
+                    writeln!(
+                        out,
+                        "        candidate.{} = transition_{}(candidate.{}, {}Event.{}, {})",
+                        step.field,
+                        en_snake,
+                        step.field,
+                        base_ty,
+                        to_screaming_snake(&step.event),
+                        next_expr
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(
+                        out,
+                        "        if {}_state_name(candidate.{}) != \"{}\":",
+                        en_snake, step.field, step.to
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "            candidate.{} = transition_{}(candidate.{}, {}Event.{}, {})",
+                        step.field,
+                        en_snake,
+                        step.field,
+                        base_ty,
+                        to_screaming_snake(&step.event),
+                        next_expr
+                    )
+                    .unwrap();
+                }
+            } else {
+                writeln!(
+                    out,
+                    "        if {}_state_name(candidate.{}) != \"{}\":",
+                    en_snake, step.field, step.from
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "            raise TransitionError(f\"InvalidTransition: {{{}_state_name(candidate.{})}} --{}--> {}\")",
+                    en_snake, step.field, step.event, step.to
+                )
+                .unwrap();
+                writeln!(
+                    out,
+                    "        candidate.{} = transition_{}(candidate.{}, {}Event.{}, {})",
+                    step.field,
+                    en_snake,
+                    step.field,
+                    base_ty,
+                    to_screaming_snake(&step.event),
+                    next_expr
+                )
+                .unwrap();
+            }
         }
         writeln!(out, "        candidate.check_invariants()").unwrap();
         for step in &atomic.steps {

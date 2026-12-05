@@ -113,4 +113,48 @@ fn cycle_lights() -> Result<(), TransitionError> {
 }
 ```
 
+---
+
+## Wildcard `atomic` Steps (`* -> Target`) and Read-Only `require` Preconditions
+
+As systems grow beyond two machines, enumerating every `(from_a, from_b, from_c)` combination in separate `atomic` blocks leads to combinatorial duplication, and guarding an action on another machine's state without mutating it would otherwise require fake self-loop events. `spec-lang` solves both directly inside `atomic` blocks ([`examples/safety_interlock.spec`](../../../examples/safety_interlock.spec)):
+
+```rust
+system SafetyInterlock {
+    focus: FocusGate = ShortcutsActive,
+    feed: FeedState = Empty,
+    arm: ArmState = Disarmed,
+
+    // Wildcard `* -> Target` resets `arm` from ANY legal state (and is an
+    // idempotent no-op if `arm` is already `Disarmed`).
+    atomic OpenModal {
+        require focus != ModalLocked;
+        focus: * -> ModalLocked on OpenModal;
+        arm: * -> Disarmed on SafetyDisarm;
+    }
+
+    // Read-only `require` clauses gate the action without mutating `focus` or `feed`.
+    atomic ArmInterlock {
+        require focus == ShortcutsActive;
+        require feed is Live;
+        arm: Disarmed -> Armed on Arm;
+    }
+}
+```
+
+### Wildcard Step Semantics (`<field>: * -> <Target> on <Event>;`)
+- **`specc check`:** Validates that `<field>` is an enum machine on the `system`, `<Target>` is a variant of that enum, and at least one state of that enum declares `-> <Target> on <Event>`.
+- **`specc verify`:** Matches any current state `S` where either `S -> <Target> on <Event>` is a declared transition OR `S == <Target>` (idempotent no-op). States that are neither `<Target>` nor have `-> <Target> on <Event>` (for example, a terminal state other than `<Target>`, or a protected state excluded from the event) are **not** matched.
+- **Generated Rust / Python:**
+  - If `<Target>` declares a self-loop (`<Target> -> <Target> on <Event>`, such as `Loading -> Loading on RequestFeed` with a monotonic `next.epoch > prev.epoch` invariant), the generated method always calls `.transition(Event, next)?` so guards and transition invariants still run.
+  - Otherwise (when `<Target>` has no self-loop on `<Event>`), if the field is already in `<Target>`, the step is a clean idempotent no-op; otherwise it calls `.transition(Event, next)?` (which rejects any state lacking `-> <Target> on <Event>` with `TransitionError::InvalidTransition`).
+  - When `<Target>` carries payload fields, the generated method also checks that the supplied `next_<field>` argument is in variant `<Target>`.
+
+### Read-Only `require` Semantics (`require <expr>;`)
+- **Syntax:** Supports boolean expressions over `system` enum fields matching `invariant` syntax: `<field> == <UnitState>`, `<field> != <UnitState>`, `<field> is <State>` (works for both unit and payload variants), `!`, `&&`, `||`, and parentheses. Multiple `require` lines are ANDed together.
+- **`specc check`:** Statically validates every referenced field and state name, and rejects `==` / `!=` against payload-carrying states (guiding you to use `<field> is <State>` instead).
+- **`specc verify`:** Enables the `atomic` action only in composite states where all `require` clauses evaluate to `true` — **without** mutating the required fields and **without** treating read-only fields as atomic-locked if no `atomic` step mutates them.
+- **Generated Rust / Python:** Evaluates every `require` clause at the very top of the generated method (before cloning or mutating any field) and returns `Err(TransitionError::GuardFailed("<expr>"))` in Rust (or raises `TransitionError("GuardFailed: <expr>")` in Python) if any precondition fails.
+- **`specc inspect --json`:** Exposes `"requires": [...]` alongside `"steps": [...]` (with `"from": "*"` for wildcard steps) on every `atomic` entry.
+
 Next: [Chapter 5: Invariants, `is Variant`, and Collection Logic →](05_invariants_and_collections.md)

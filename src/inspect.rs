@@ -153,6 +153,8 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
         write_array(out, 6, "atomics", &s.atomics, false, |out, a| {
             writeln!(out, "        {{").unwrap();
             writeln!(out, "          \"name\": {},", json_str(&a.name)).unwrap();
+            let req_strs: Vec<String> = a.requires.iter().map(|r| r.expr.clone()).collect();
+            write_str_list(out, 10, "requires", &req_strs, true);
             write_array(out, 10, "steps", &a.steps, false, |out, st| {
                 writeln!(out, "            {{").unwrap();
                 writeln!(out, "              \"field\": {},", json_str(&st.field)).unwrap();

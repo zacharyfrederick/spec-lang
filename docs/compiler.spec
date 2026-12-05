@@ -18,6 +18,19 @@ type Ir {
     holes: Map<HoleId, HoleSpec>,
 }
 
+type AtomicSpec {
+    name: Name,
+    requires: Vec<String>,
+    steps: Vec<AtomicStepSpec>,
+}
+
+type AtomicStepSpec {
+    field: Name,
+    from: String,
+    to: Name,
+    event: Name,
+}
+
 type HoleSpec {
     id: HoleId,
     is_effect: bool,

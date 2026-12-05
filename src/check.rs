@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use crate::ast::*;
+use crate::lexer::{Token, TokenKind, tokenize};
 use crate::loader::{LoadedPackage, canonical_module_key};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -185,6 +186,9 @@ fn check_file_with_modules(
 
         // Validate `atomic` actions
         for atomic in &s.atomics {
+            for req in &atomic.requires {
+                check_atomic_require(s, atomic, req, &all_enums, &type_aliases, &mut diags);
+            }
             for step in &atomic.steps {
                 let Some(field) = s.fields.iter().find(|f| f.name == step.field) else {
                     diags.push(Diagnostic {
@@ -207,20 +211,47 @@ fn check_file_with_modules(
                     });
                     continue;
                 };
-                let valid = en.variants.iter().any(|v| {
-                    v.name == step.from
-                        && v.transitions
+                if step.is_wildcard() {
+                    if !en.variants.iter().any(|v| v.name == step.to) {
+                        diags.push(Diagnostic {
+                            message: format!(
+                                "Atomic '{}' step '{}: * -> {} on {}' targets unknown state '{}' on '{}'",
+                                atomic.name, step.field, step.to, step.event, step.to, en.name
+                            ),
+                            span: step.span.clone(),
+                        });
+                        continue;
+                    }
+                    let has_matching_transition = en.variants.iter().any(|v| {
+                        v.transitions
                             .iter()
                             .any(|t| t.target == step.to && t.event == step.event)
-                });
-                if !valid {
-                    diags.push(Diagnostic {
-                        message: format!(
-                            "Atomic '{}' step '{}: {} -> {} on {}' is not a legal transition on '{}'",
-                            atomic.name, step.field, step.from, step.to, step.event, en.name
-                        ),
-                        span: step.span.clone(),
                     });
+                    if !has_matching_transition {
+                        diags.push(Diagnostic {
+                            message: format!(
+                                "Atomic '{}' step '{}: * -> {} on {}' matches no legal transition on '{}'",
+                                atomic.name, step.field, step.to, step.event, en.name
+                            ),
+                            span: step.span.clone(),
+                        });
+                    }
+                } else {
+                    let valid = en.variants.iter().any(|v| {
+                        v.name == step.from
+                            && v.transitions
+                                .iter()
+                                .any(|t| t.target == step.to && t.event == step.event)
+                    });
+                    if !valid {
+                        diags.push(Diagnostic {
+                            message: format!(
+                                "Atomic '{}' step '{}: {} -> {} on {}' is not a legal transition on '{}'",
+                                atomic.name, step.field, step.from, step.to, step.event, en.name
+                            ),
+                            span: step.span.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -395,4 +426,220 @@ fn resolve_alias_base<'a>(ty: &'a str, aliases: &HashMap<&'a str, &'a str>) -> &
         }
     }
     curr
+}
+
+fn check_atomic_require(
+    sys: &SystemDef,
+    atomic: &AtomicAction,
+    req: &AtomicRequire,
+    all_enums: &HashMap<&str, &EnumDef>,
+    type_aliases: &HashMap<&str, &str>,
+    diags: &mut Vec<Diagnostic>,
+) {
+    let tokens = match tokenize(&req.expr) {
+        Ok(t) => t,
+        Err(e) => {
+            diags.push(Diagnostic {
+                message: format!(
+                    "Atomic '{}' in system '{}' has invalid require precondition '{}': {}",
+                    atomic.name, sys.name, req.expr, e
+                ),
+                span: req.span.clone(),
+            });
+            return;
+        }
+    };
+    let mut checker = RequireChecker {
+        tokens,
+        pos: 0,
+        sys,
+        atomic,
+        req,
+        all_enums,
+        type_aliases,
+        diags,
+    };
+    if checker.parse_or() && !matches!(checker.peek().kind, TokenKind::Eof) {
+        let tok = checker.peek().clone();
+        checker.diags.push(Diagnostic {
+            message: format!(
+                "Atomic '{}' in system '{}' has unexpected token '{}' in require precondition '{}'",
+                checker.atomic.name, checker.sys.name, tok.lexeme, checker.req.expr
+            ),
+            span: checker.req.span.clone(),
+        });
+    }
+}
+
+struct RequireChecker<'a> {
+    tokens: Vec<Token>,
+    pos: usize,
+    sys: &'a SystemDef,
+    atomic: &'a AtomicAction,
+    req: &'a AtomicRequire,
+    all_enums: &'a HashMap<&'a str, &'a EnumDef>,
+    type_aliases: &'a HashMap<&'a str, &'a str>,
+    diags: &'a mut Vec<Diagnostic>,
+}
+
+impl<'a> RequireChecker<'a> {
+    fn peek(&self) -> &Token {
+        &self.tokens[self.pos]
+    }
+
+    fn bump(&mut self) -> Token {
+        let tok = self.tokens[self.pos].clone();
+        if self.pos + 1 < self.tokens.len() {
+            self.pos += 1;
+        }
+        tok
+    }
+
+    fn parse_or(&mut self) -> bool {
+        if !self.parse_and() {
+            return false;
+        }
+        while self.peek().kind == TokenKind::OrOr {
+            self.bump();
+            if !self.parse_and() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn parse_and(&mut self) -> bool {
+        if !self.parse_unary() {
+            return false;
+        }
+        while self.peek().kind == TokenKind::AndAnd {
+            self.bump();
+            if !self.parse_unary() {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn parse_unary(&mut self) -> bool {
+        if self.peek().kind == TokenKind::Bang {
+            self.bump();
+            return self.parse_unary();
+        }
+        if self.peek().kind == TokenKind::LParen {
+            self.bump();
+            if !self.parse_or() {
+                return false;
+            }
+            if self.peek().kind != TokenKind::RParen {
+                self.diags.push(Diagnostic {
+                    message: format!(
+                        "Atomic '{}' in system '{}' has unclosed '(' in require precondition '{}'",
+                        self.atomic.name, self.sys.name, self.req.expr
+                    ),
+                    span: self.req.span.clone(),
+                });
+                return false;
+            }
+            self.bump();
+            return true;
+        }
+        self.parse_atom()
+    }
+
+    fn parse_atom(&mut self) -> bool {
+        let tok = self.bump();
+        let TokenKind::Ident(lhs) = tok.kind else {
+            self.diags.push(Diagnostic {
+                message: format!(
+                    "Atomic '{}' in system '{}' has invalid require precondition '{}' (expected field name, found '{}')",
+                    self.atomic.name, self.sys.name, self.req.expr, tok.lexeme
+                ),
+                span: self.req.span.clone(),
+            });
+            return false;
+        };
+        if lhs == "true" || lhs == "false" {
+            return true;
+        }
+
+        let op_str = match &self.peek().kind {
+            TokenKind::EqEq => {
+                self.bump();
+                "=="
+            }
+            TokenKind::BangEq => {
+                self.bump();
+                "!="
+            }
+            TokenKind::Ident(kw) if kw == "is" => {
+                self.bump();
+                "is"
+            }
+            _ => {
+                self.diags.push(Diagnostic {
+                    message: format!(
+                        "Atomic '{}' in system '{}' has invalid require precondition '{}' (expected '==', '!=', or 'is' after '{}')",
+                        self.atomic.name, self.sys.name, self.req.expr, lhs
+                    ),
+                    span: self.req.span.clone(),
+                });
+                return false;
+            }
+        };
+
+        let rhs_tok = self.bump();
+        let TokenKind::Ident(rhs) = rhs_tok.kind else {
+            self.diags.push(Diagnostic {
+                message: format!(
+                    "Atomic '{}' in system '{}' has invalid require precondition '{}' (expected state name after '{}')",
+                    self.atomic.name, self.sys.name, self.req.expr, op_str
+                ),
+                span: self.req.span.clone(),
+            });
+            return false;
+        };
+
+        let Some(field) = self.sys.fields.iter().find(|f| f.name == lhs) else {
+            self.diags.push(Diagnostic {
+                message: format!(
+                    "Atomic '{}' in system '{}' require clause references unknown field '{}'",
+                    self.atomic.name, self.sys.name, lhs
+                ),
+                span: self.req.span.clone(),
+            });
+            return true;
+        };
+        let base_ty = resolve_alias_base(&field.ty, self.type_aliases);
+        let Some(en) = self.all_enums.get(base_ty) else {
+            self.diags.push(Diagnostic {
+                message: format!(
+                    "Atomic '{}' in system '{}' require clause field '{}' has non-enum type '{}'",
+                    self.atomic.name, self.sys.name, lhs, base_ty
+                ),
+                span: self.req.span.clone(),
+            });
+            return true;
+        };
+        let Some(variant) = en.variants.iter().find(|v| v.name == rhs) else {
+            self.diags.push(Diagnostic {
+                message: format!(
+                    "Atomic '{}' in system '{}' require clause references unknown state '{}::{}'",
+                    self.atomic.name, self.sys.name, en.name, rhs
+                ),
+                span: self.req.span.clone(),
+            });
+            return true;
+        };
+        if (op_str == "==" || op_str == "!=") && !variant.fields.is_empty() {
+            self.diags.push(Diagnostic {
+                message: format!(
+                    "Atomic '{}' in system '{}' require clause uses '{}' on payload state '{}::{}'; use '{} is {}' instead",
+                    self.atomic.name, self.sys.name, op_str, en.name, rhs, lhs, rhs
+                ),
+                span: self.req.span.clone(),
+            });
+        }
+        true
+    }
 }

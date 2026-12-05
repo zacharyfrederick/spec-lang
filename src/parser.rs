@@ -404,11 +404,30 @@ impl Parser {
         let span = self.expect_kw("atomic")?;
         let (name, _) = self.expect_ident()?;
         self.expect_kind(TokenKind::LBrace)?;
+        let mut requires = Vec::new();
         let mut steps = Vec::new();
         while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
+            if self.is_ident("require") && self.peek_n(1).kind != TokenKind::Colon {
+                let rspan = self.bump().span;
+                let expr = self.read_expr_until_semi()?;
+                if expr.trim().is_empty() {
+                    return Err(format!(
+                        "Empty `require` precondition in atomic '{}' at {}:{}",
+                        name, rspan.line, rspan.col
+                    ));
+                }
+                requires.push(AtomicRequire { expr, span: rspan });
+                continue;
+            }
             let (field, sspan) = self.expect_ident()?;
             self.expect_kind(TokenKind::Colon)?;
-            let (from, _) = self.expect_ident()?;
+            let from = if self.peek().kind == TokenKind::Star {
+                self.bump();
+                "*".to_string()
+            } else {
+                let (ident, _) = self.expect_ident()?;
+                ident
+            };
             self.expect_kind(TokenKind::Arrow)?;
             let (to, _) = self.expect_ident()?;
             self.expect_kw("on")?;
@@ -423,7 +442,12 @@ impl Parser {
             });
         }
         self.expect_kind(TokenKind::RBrace)?;
-        Ok(AtomicAction { name, steps, span })
+        Ok(AtomicAction {
+            name,
+            requires,
+            steps,
+            span,
+        })
     }
 
     fn parse_invariant(&mut self) -> Result<InvariantDef, String> {

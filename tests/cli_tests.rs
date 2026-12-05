@@ -438,3 +438,56 @@ fn is_valid_tick(price_micros: PriceMicros, tick_size_micros: PriceMicros) -> bo
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_verify_test_and_inspect_safety_interlock_example() {
+    let interlock =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/safety_interlock.spec");
+
+    let verify = specc().arg("verify").arg(&interlock).output().unwrap();
+    assert!(
+        verify.status.success(),
+        "specc verify safety_interlock.spec failed:\n{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    assert!(String::from_utf8_lossy(&verify.stdout).contains("0 violations"));
+
+    let rust_test = specc().arg("test").arg(&interlock).output().unwrap();
+    assert!(
+        rust_test.status.success(),
+        "specc test safety_interlock.spec failed:\n{}",
+        String::from_utf8_lossy(&rust_test.stderr)
+    );
+
+    let py_test = specc()
+        .args(["test", "--target", "python"])
+        .arg(&interlock)
+        .output()
+        .unwrap();
+    assert!(
+        py_test.status.success(),
+        "specc test --target python safety_interlock.spec failed:\n{}",
+        String::from_utf8_lossy(&py_test.stderr)
+    );
+
+    let inspect = specc()
+        .args(["inspect", "--json"])
+        .arg(&interlock)
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    let stdout = String::from_utf8_lossy(&inspect.stdout);
+    let py = Command::new("python3")
+        .args([
+            "-c",
+            "import json, sys; d = json.loads(sys.argv[1]); a = {x['name']: x for x in d['systems'][0]['atomics']}; assert a['OpenModal']['requires'] == ['focus != ModalLocked']; assert a['OpenModal']['steps'][0]['from'] == '*'",
+            &stdout,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py.status.success(),
+        "cli inspect safety_interlock JSON invalid:\n{}",
+        String::from_utf8_lossy(&py.stderr)
+    );
+}

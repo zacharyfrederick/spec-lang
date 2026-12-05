@@ -62,7 +62,7 @@ specc std resilience
 | `->` / `-> !` | Allowed state transitions and terminal states (`is_terminal()`) |
 | `on` | Event that triggers a transition |
 | `when` | Guard condition compiled into `transition()` |
-| `system` | Struct composing multiple machines with initial states (`new()` + `check_invariants()`) |
+| `system` | Struct composing multiple machines with initial states (`new()`, `check_invariants()`, and `atomic` blocks with `* -> Target` wildcards & `require` preconditions) |
 | `invariant` | State, transition (`From -> To`), and `system` invariants (`is Variant`, `forall`, filtered `sum(... where ...)`, `count`) |
 | `fn ... = <expr>;` | Single-expression pure spec helper (`pub fn` / `def`, usable inside `when` guards & `invariant`s) |
 | `fn` / `effect` / `async effect` + `implement;` | Pure vs. I/O typed holes compiled into `Holes` plus category-split `PureHoles`, `EffectHoles`, and native async `AsyncHoles` traits/Protocols |

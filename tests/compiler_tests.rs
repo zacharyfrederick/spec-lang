@@ -2634,3 +2634,470 @@ assert is_valid_tick(100_500, 1_000) is False
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn atomic_wildcards_and_require_guards_checker_validation() {
+    let base = r#"
+enum Focus {
+    Shortcuts -> Modal on OpenModal,
+    Modal -> Shortcuts on CloseModal,
+}
+enum Feed {
+    Empty -> Live on Ready,
+    Live { epoch: u64 } -> Empty on Reset,
+}
+enum Arm {
+    Disarmed -> Armed on ArmUp,
+    Armed -> Disarmed on SafetyDisarm,
+}
+"#;
+
+    // 1. Wildcard targeting unknown state
+    let bad_target = format!(
+        "{base}\nsystem S {{\n    arm: Arm = Disarmed,\n    atomic Reset {{ arm: * -> Ghost on SafetyDisarm; }}\n}}\n"
+    );
+    let errs = spec_lang::check::check(&spec_lang::parser::parse(&bad_target).unwrap()).unwrap_err();
+    assert!(
+        errs.iter().any(|d| d.message.contains("targets unknown state 'Ghost'")),
+        "unexpected diagnostics: {:?}",
+        errs
+    );
+
+    // 2. Wildcard with event matching no legal transition
+    let bad_event = format!(
+        "{base}\nsystem S {{\n    arm: Arm = Disarmed,\n    atomic Reset {{ arm: * -> Disarmed on NoSuchEvent; }}\n}}\n"
+    );
+    let errs = spec_lang::check::check(&spec_lang::parser::parse(&bad_event).unwrap()).unwrap_err();
+    assert!(
+        errs.iter().any(|d| d.message.contains("matches no legal transition")),
+        "unexpected diagnostics: {:?}",
+        errs
+    );
+
+    // 3. Require referencing unknown field
+    let bad_req_field = format!(
+        "{base}\nsystem S {{\n    arm: Arm = Disarmed,\n    atomic Go {{ require ghost == Shortcuts; arm: Disarmed -> Armed on ArmUp; }}\n}}\n"
+    );
+    let errs =
+        spec_lang::check::check(&spec_lang::parser::parse(&bad_req_field).unwrap()).unwrap_err();
+    assert!(
+        errs.iter().any(|d| d.message.contains("unknown field 'ghost'")),
+        "unexpected diagnostics: {:?}",
+        errs
+    );
+
+    // 4. Require referencing non-enum field
+    let bad_req_non_enum = format!(
+        "{base}\nsystem S {{\n    count: u64,\n    arm: Arm = Disarmed,\n    atomic Go {{ require count == Zero; arm: Disarmed -> Armed on ArmUp; }}\n}}\n"
+    );
+    let errs =
+        spec_lang::check::check(&spec_lang::parser::parse(&bad_req_non_enum).unwrap()).unwrap_err();
+    assert!(
+        errs.iter().any(|d| d.message.contains("non-enum type 'u64'")),
+        "unexpected diagnostics: {:?}",
+        errs
+    );
+
+    // 5. Require referencing unknown state
+    let bad_req_state = format!(
+        "{base}\nsystem S {{\n    focus: Focus = Shortcuts,\n    arm: Arm = Disarmed,\n    atomic Go {{ require focus == Bogus; arm: Disarmed -> Armed on ArmUp; }}\n}}\n"
+    );
+    let errs =
+        spec_lang::check::check(&spec_lang::parser::parse(&bad_req_state).unwrap()).unwrap_err();
+    assert!(
+        errs.iter().any(|d| d.message.contains("unknown state 'Focus::Bogus'")),
+        "unexpected diagnostics: {:?}",
+        errs
+    );
+
+    // 6. Require using `==` on payload-carrying variant guides user to `is`
+    let bad_req_payload_eq = format!(
+        "{base}\nsystem S {{\n    feed: Feed = Empty,\n    arm: Arm = Disarmed,\n    atomic Go {{ require feed == Live; arm: Disarmed -> Armed on ArmUp; }}\n}}\n"
+    );
+    let errs = spec_lang::check::check(&spec_lang::parser::parse(&bad_req_payload_eq).unwrap())
+        .unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|d| d.message.contains("payload state 'Feed::Live'") && d.message.contains("feed is Live")),
+        "unexpected diagnostics: {:?}",
+        errs
+    );
+
+    // 7. Empty require clause fails parse cleanly
+    let empty_req = format!(
+        "{base}\nsystem S {{\n    arm: Arm = Disarmed,\n    atomic Go {{ require; arm: Disarmed -> Armed on ArmUp; }}\n}}\n"
+    );
+    assert!(spec_lang::parser::parse(&empty_req).is_err());
+
+    // 8. Compound boolean require with `==`, `!=`, `is`, `!`, `&&`, `||`, parentheses passes check
+    let valid_compound = format!(
+        "{base}\nsystem S {{\n    focus: Focus = Shortcuts,\n    feed: Feed = Empty,\n    arm: Arm = Disarmed,\n    atomic Go {{\n        require focus == Shortcuts && (feed is Live || !(feed is Empty));\n        require focus != Modal;\n        arm: Disarmed -> Armed on ArmUp;\n    }}\n}}\n"
+    );
+    assert!(
+        spec_lang::check::check(&spec_lang::parser::parse(&valid_compound).unwrap()).is_ok()
+    );
+}
+
+#[test]
+fn atomic_wildcards_and_require_guards_verify_and_e2e() {
+    let tmp = std::env::temp_dir().join("specc_atomic_wildcards_require_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. `examples/safety_interlock.spec` verifies with 0 deadlocks and 0 violations
+    let interlock_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/safety_interlock.spec");
+    let pkg = spec_lang::loader::load_from_file(&interlock_path).expect("load safety_interlock");
+    spec_lang::check::check_package(&pkg).expect("check safety_interlock");
+    let report = spec_lang::verify::verify_package(&pkg);
+    assert!(
+        !report.has_failures(),
+        "expected safety_interlock.spec to verify cleanly, got: {:?}",
+        report
+    );
+    assert_eq!(report.systems.len(), 1);
+    assert!(report.systems[0].states_explored >= 10);
+
+    // 2. Removing `require focus == ShortcutsActive;` from `ArmInterlock` produces a counterexample
+    let interlock_src = fs::read_to_string(&interlock_path).unwrap();
+    let buggy_src = interlock_src.replacen("        require focus == ShortcutsActive;\n", "", 1);
+    assert_ne!(interlock_src, buggy_src);
+    let buggy_path = tmp.join("buggy_interlock.spec");
+    fs::write(&buggy_path, &buggy_src).unwrap();
+    let buggy_pkg = spec_lang::loader::load_from_file(&buggy_path).expect("load buggy");
+    let buggy_report = spec_lang::verify::verify_package(&buggy_pkg);
+    assert!(
+        buggy_report.has_failures(),
+        "expected counterexample when require guard is removed"
+    );
+    let ce = buggy_report.systems[0].counterexample.as_ref().unwrap();
+    assert!(ce.invariant.contains("ModalLocked"));
+
+    // 3. Read-only `require` field not mutated by any atomic still steps freely in BFS
+    let readonly_spec = r#"
+enum Gate {
+    Closed -> Open on OpenGate,
+    Open -> Closed on CloseGate,
+}
+enum Job {
+    Idle -> Running on Start,
+    Running -> Idle on Stop,
+}
+system ReadonlyGate {
+    gate: Gate = Closed,
+    job: Job = Idle,
+
+    atomic StartJob {
+        require gate == Open;
+        job: Idle -> Running on Start;
+    }
+    atomic StopJob {
+        job: Running -> Idle on Stop;
+    }
+}
+invariant ReadonlyGate {
+    // Gate can close freely while Job is Running, so this MUST fail verify!
+    !(gate == Closed && job == Running);
+}
+"#;
+    let ro_path = tmp.join("readonly_gate.spec");
+    fs::write(&ro_path, readonly_spec).unwrap();
+    let ro_pkg = spec_lang::loader::load_from_file(&ro_path).unwrap();
+    spec_lang::check::check_package(&ro_pkg).unwrap();
+    let ro_report = spec_lang::verify::verify_package(&ro_pkg);
+    assert!(
+        ro_report.has_failures(),
+        "expected uncoordinated read-only field `gate` to step freely and catch invariant violation"
+    );
+
+    // 4. Compile `examples/safety_interlock.spec` to Rust with `-D warnings` and test all runtime behaviors
+    let mut rs = compile_file_to_rust(&interlock_path).expect("compile safety_interlock to rust");
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod interlock_e2e_tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_steps_and_require_guards_behave_atomically() {
+        let mut sys = SafetyInterlock::new().expect("init");
+
+        // `require feed is Live` fails cleanly without mutating state
+        assert_eq!(
+            sys.arm_interlock(),
+            Err(TransitionError::GuardFailed("feed is Live"))
+        );
+        assert_eq!(sys.arm, ArmState::Disarmed);
+
+        // Partial wildcard `feed: * -> Faulted on FeedError` rejects `Empty` (no FeedError edge)
+        assert!(matches!(
+            sys.feed_trip_fault(FeedState::Faulted { reason: "err".into() }),
+            Err(TransitionError::InvalidTransition { from: "Empty", .. })
+        ));
+        assert_eq!(sys.feed, FeedState::Empty);
+
+        // Wildcard `open_modal` succeeds idempotently when `arm` is already `Disarmed`
+        sys.open_modal().expect("open modal from shortcuts + disarmed");
+        assert_eq!(sys.focus, FocusGate::ModalLocked);
+        assert_eq!(sys.arm, ArmState::Disarmed);
+
+        // `require focus != ModalLocked` rejects double open
+        assert_eq!(
+            sys.open_modal(),
+            Err(TransitionError::GuardFailed("focus != ModalLocked"))
+        );
+        sys.close_modal().expect("close modal");
+
+        // Wrong target variant passed to payload wildcard is rejected
+        assert!(matches!(
+            sys.reload_feed(FeedState::Empty),
+            Err(TransitionError::InvalidTransition { .. })
+        ));
+
+        // Wildcard reload from Empty -> Loading { epoch: 1 }
+        sys.reload_feed(FeedState::Loading { epoch: 1 }).expect("load epoch 1");
+        assert_eq!(sys.feed, FeedState::Loading { epoch: 1 });
+
+        // Self-looping wildcard `Loading -> Loading on RequestFeed` STILL enforces `next.epoch > prev.epoch`
+        assert_eq!(
+            sys.reload_feed(FeedState::Loading { epoch: 1 }),
+            Err(TransitionError::InvariantViolation("next.epoch > prev.epoch"))
+        );
+        sys.reload_feed(FeedState::Loading { epoch: 2 }).expect("load epoch 2");
+        sys.feed_arrived(FeedState::Live { epoch: 2 }).expect("feed live");
+
+        // Arm while ShortcutsActive + Live
+        sys.arm_interlock().expect("arm");
+        sys.select_target_level(ArmState::Confirming { price_ticks: 100 })
+            .expect("select level");
+
+        // Focus text input blocks confirm via `require focus == ShortcutsActive`
+        sys.focus_text_input().expect("focus input");
+        assert_eq!(
+            sys.confirm_target_level(),
+            Err(TransitionError::GuardFailed("focus == ShortcutsActive"))
+        );
+
+        // Single wildcard `open_modal` works from TextInputFocused + Confirming -> ModalLocked + Disarmed
+        sys.open_modal().expect("open modal from input + confirming");
+        assert_eq!(sys.focus, FocusGate::ModalLocked);
+        assert_eq!(sys.arm, ArmState::Disarmed);
+
+        // Re-arm and verify `feed_trip_fault` atomically faults feed + disarms arm
+        sys.close_modal().expect("close modal");
+        sys.arm_interlock().expect("re-arm");
+        sys.feed_trip_fault(FeedState::Faulted { reason: "gap".into() })
+            .expect("fault feed and disarm");
+        assert!(matches!(sys.feed, FeedState::Faulted { .. }));
+        assert_eq!(sys.arm, ArmState::Disarmed);
+    }
+}
+"#,
+    );
+
+    let rs_path = tmp.join("safety_interlock.rs");
+    let bin_path = tmp.join("safety_interlock_bin");
+    fs::write(&rs_path, rs).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc -D warnings failed on safety_interlock:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "safety_interlock rust test failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    // 5. Compile `examples/safety_interlock.spec` to Python and run matching behavioral assertions
+    let mut py = compile_file_to_python(&interlock_path).expect("compile safety_interlock to py");
+    py.push_str(
+        r#"
+sys = SafetyInterlock.new()
+
+try:
+    sys.arm_interlock()
+    raise AssertionError("expected GuardFailed")
+except TransitionError as e:
+    assert "GuardFailed: feed is Live" in str(e)
+
+try:
+    sys.feed_trip_fault(FeedStateFaulted(reason="err"))
+    raise AssertionError("expected InvalidTransition from Empty")
+except TransitionError as e:
+    assert "InvalidTransition" in str(e)
+
+sys.open_modal()
+assert sys.focus == FocusGateModalLocked()
+assert sys.arm == ArmStateDisarmed()
+
+try:
+    sys.open_modal()
+    raise AssertionError("expected GuardFailed on double open")
+except TransitionError as e:
+    assert "GuardFailed: focus != ModalLocked" in str(e)
+
+sys.close_modal()
+sys.reload_feed(FeedStateLoading(epoch=1))
+
+try:
+    sys.reload_feed(FeedStateLoading(epoch=1))
+    raise AssertionError("expected InvariantViolation on non-increasing epoch")
+except TransitionError as e:
+    assert "InvariantViolation" in str(e)
+
+sys.reload_feed(FeedStateLoading(epoch=2))
+sys.feed_arrived(FeedStateLive(epoch=2))
+sys.arm_interlock()
+sys.select_target_level(ArmStateConfirming(price_ticks=100))
+sys.focus_text_input()
+
+try:
+    sys.confirm_target_level()
+    raise AssertionError("expected GuardFailed while TextInputFocused")
+except TransitionError as e:
+    assert "GuardFailed: focus == ShortcutsActive" in str(e)
+
+sys.open_modal()
+assert sys.focus == FocusGateModalLocked()
+assert sys.arm == ArmStateDisarmed()
+"#,
+    );
+    let py_path = tmp.join("safety_interlock.py");
+    fs::write(&py_path, py).unwrap();
+    let py_out = Command::new("python3").arg(&py_path).output().unwrap();
+    assert!(
+        py_out.status.success(),
+        "python3 failed on safety_interlock:\n{}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+
+    // 6. Partial wildcard + terminal idempotency test (like KalshiSession RevokeAndClose)
+    let session_spec = r#"
+use std::net::Connection;
+
+enum AuthState {
+    Unauthenticated -> Authenticated on Login,
+    Authenticated -> Expired on Expire -> Revoked on RevokeKey,
+    Expired -> Authenticated on Login -> Revoked on RevokeKey,
+    Revoked -> !,
+}
+
+system Session {
+    auth: AuthState = Unauthenticated,
+    ws: Connection = Disconnected,
+
+    atomic Login {
+        auth: Unauthenticated -> Authenticated on Login;
+        ws: Disconnected -> Connecting on Connect;
+    }
+
+    atomic WsUp {
+        ws: Connecting -> Connected on ConnectedOk;
+    }
+
+    atomic CloseWsOnly {
+        ws: * -> Closed on Close;
+    }
+
+    atomic RevokeAndClose {
+        auth: * -> Revoked on RevokeKey;
+        ws: * -> Closed on Close;
+    }
+}
+
+invariant Session {
+    !(auth == Revoked && ws is Connected);
+}
+"#;
+    let sess_path = tmp.join("session_wildcard.spec");
+    fs::write(&sess_path, session_spec).unwrap();
+    let sess_pkg = spec_lang::loader::load_from_file(&sess_path).unwrap();
+    spec_lang::check::check_package(&sess_pkg).unwrap();
+    let sess_report = spec_lang::verify::verify_package(&sess_pkg);
+    assert!(!sess_report.has_failures(), "session verify failed: {:?}", sess_report);
+
+    let mut sess_rs = compile_file_to_rust(&sess_path).unwrap();
+    sess_rs.push_str(
+        r#"
+#[cfg(test)]
+mod session_wildcard_tests {
+    use super::*;
+
+    #[test]
+    fn partial_wildcard_and_terminal_idempotency() {
+        let mut s = Session::new().unwrap();
+        // Unauthenticated has no RevokeKey transition -> rejected without mutating `ws`
+        assert!(matches!(
+            s.revoke_and_close(),
+            Err(TransitionError::InvalidTransition { from: "Unauthenticated", .. })
+        ));
+        assert_eq!(s.ws, Connection::Disconnected);
+
+        // Login -> WsUp -> CloseWsOnly -> RevokeAndClose (ws is ALREADY terminal Closed!)
+        s.login(Connection::Connecting { attempt: 1 }).unwrap();
+        s.ws_up(Connection::Connected { session_id: "s1".into() }).unwrap();
+        s.close_ws_only().unwrap();
+        assert_eq!(s.ws, Connection::Closed);
+        s.revoke_and_close().expect("idempotent terminal ws: * -> Closed");
+        assert_eq!(s.auth, AuthState::Revoked);
+        assert_eq!(s.ws, Connection::Closed);
+    }
+}
+"#,
+    );
+    let sess_rs_path = tmp.join("session_wildcard.rs");
+    let sess_bin_path = tmp.join("session_wildcard_bin");
+    fs::write(&sess_rs_path, sess_rs).unwrap();
+    let sc = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&sess_rs_path)
+        .arg("-o")
+        .arg(&sess_bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        sc.status.success(),
+        "rustc failed on session_wildcard:\n{}",
+        String::from_utf8_lossy(&sc.stderr)
+    );
+    assert!(Command::new(&sess_bin_path).output().unwrap().status.success());
+
+    // 7. `inspect_file_json` exposes `requires` and `"from": "*"`
+    let json_text = inspect_file_json(&interlock_path).expect("inspect safety_interlock");
+    let json_path = tmp.join("interlock_inspect.json");
+    fs::write(&json_path, &json_text).unwrap();
+    let py_inspect = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, sys
+d = json.load(open(sys.argv[1]))
+atomics = {a["name"]: a for a in d["systems"][0]["atomics"]}
+assert atomics["OpenModal"]["requires"] == ["focus != ModalLocked"]
+assert atomics["OpenModal"]["steps"][0]["from"] == "*"
+assert atomics["OpenModal"]["steps"][1]["from"] == "*"
+assert atomics["ArmInterlock"]["requires"] == ["focus == ShortcutsActive", "feed is Live"]
+assert atomics["CloseModal"]["requires"] == []
+"#,
+        ])
+        .arg(&json_path)
+        .output()
+        .unwrap();
+    assert!(
+        py_inspect.status.success(),
+        "inspect JSON check failed:\nstderr: {}\njson:\n{}",
+        String::from_utf8_lossy(&py_inspect.stderr),
+        json_text
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

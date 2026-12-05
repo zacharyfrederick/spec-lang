@@ -88,17 +88,32 @@ pub struct SystemDef {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtomicAction {
     pub name: String,
+    pub requires: Vec<AtomicRequire>,
     pub steps: Vec<AtomicStep>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicRequire {
+    pub expr: String,
     pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AtomicStep {
     pub field: String,
+    /// Source state name, or `"*"` for a wildcard step matching any state with a legal
+    /// transition to `to` on `event` (plus idempotent no-op if already in `to` without a self-loop).
     pub from: String,
     pub to: String,
     pub event: String,
     pub span: Span,
+}
+
+impl AtomicStep {
+    pub fn is_wildcard(&self) -> bool {
+        self.from == "*"
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

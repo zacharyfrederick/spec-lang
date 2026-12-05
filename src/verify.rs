@@ -194,6 +194,13 @@ fn verify_system(
             .collect();
 
         for atomic in &sys.atomics {
+            let requires_ok = atomic
+                .requires
+                .iter()
+                .all(|r| eval_bool_invariant(&r.expr, &env) == Some(true));
+            if !requires_ok {
+                continue;
+            }
             let mut matches_all = true;
             let mut next = curr.clone();
             for step in &atomic.steps {
@@ -203,14 +210,24 @@ fn verify_system(
                     break;
                 };
                 let (_, en, _) = machines[m_idx];
-                if en.variants[curr[m_idx]].name != step.from {
-                    matches_all = false;
-                    break;
-                }
+                let curr_v = &en.variants[curr[m_idx]];
                 let Some(to_idx) = en.variants.iter().position(|x| x.name == step.to) else {
                     matches_all = false;
                     break;
                 };
+                if step.is_wildcard() {
+                    let has_edge = curr_v
+                        .transitions
+                        .iter()
+                        .any(|t| t.target == step.to && t.event == step.event);
+                    if !has_edge && curr_v.name != step.to {
+                        matches_all = false;
+                        break;
+                    }
+                } else if curr_v.name != step.from {
+                    matches_all = false;
+                    break;
+                }
                 next[m_idx] = to_idx;
             }
             if matches_all && visited.insert(next.clone()) {

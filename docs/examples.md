@@ -18,6 +18,7 @@ Every `.spec` file in `examples/` is a complete, checkable v1 program that `carg
 | **API / Edge** | [`examples/api_gateway.spec`](../examples/api_gateway.spec) | Composes `std::resilience::{CircuitBreaker, TokenBucket, Bulkhead}` + `std::sync::Idempotency` in one 19-line `ApiGateway` spec |
 | **Data Pipelines** | [`examples/ingestion_pipeline.spec`](../examples/ingestion_pipeline.spec) | Imports `std::resilience::CircuitBreaker` + `std::flow::Job`, pure `parse_html` vs I/O `fetch_url`/`upsert_rows` holes |
 | **Control Systems** | [`examples/traffic_light.spec`](../examples/traffic_light.spec) | `TrafficLight` composed into `system Intersection` with cross-machine safety invariant `!(north_south == Green && east_west == Green)` |
+| **Control Systems** | [`examples/safety_interlock.spec`](../examples/safety_interlock.spec) | Wildcard `atomic` steps (`* -> Target on Event`, including idempotent resets and self-looping payload reloads) plus read-only `require` preconditions (`==`, `!=`, `is`), proven 0 violations by `specc verify` |
 | **Hardware / CPU** | [`examples/z80_cpu.spec`](../examples/z80_cpu.spec) | Zilog Z80 machine-cycle FSM (`FetchM1`, `Halted`, `Wait`, `NmiAck`, `IntAck`), `atomic` DMA `BUSRQ`/`BUSAK` handoff (verified 0 bus-contention violations by `specc verify`), and pure single-expression ALU helpers (`half_carry`, `im2_addr`, `is_zero`, `is_negative`) |
 
 ## Running Any Example
