@@ -157,6 +157,17 @@ fn cli_verify_catches_traffic_light_counterexample_and_verifies_safe_spec() {
     let coord_out = String::from_utf8_lossy(&coord_ok.stdout);
     assert!(coord_out.contains("4 reachable states, 0 violations"), "stdout was:\n{}", coord_out);
 
+    // IBKR BrokerSession with `atomic` handshake & drop is PROVEN safe (0 violations)
+    let broker_spec =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ibkr_order_entry/broker.spec");
+    let broker_ok = specc().arg("verify").arg(&broker_spec).output().unwrap();
+    assert!(
+        broker_ok.status.success(),
+        "expected ibkr_order_entry/broker.spec to verify cleanly: {}",
+        String::from_utf8_lossy(&broker_ok.stderr)
+    );
+    assert!(String::from_utf8_lossy(&broker_ok.stdout).contains("0 violations"));
+
     // Safe single-machine spec passes `specc verify`
     let pos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/position.spec");
     let ok = specc().arg("verify").arg(&pos).output().unwrap();

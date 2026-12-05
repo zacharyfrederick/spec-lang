@@ -1085,13 +1085,12 @@ mod ibkr_order_entry_e2e {
     use super::*;
     use mod_book::{Approval, Subscription, VersionedCache};
     use mod_broker::{
-        Bulkhead, CircuitBreaker, Connection, ConnectionEvent, StreamCursor, StreamCursorEvent,
-        TokenBucket,
+        Bulkhead, CircuitBreaker, Connection, StreamCursor, StreamCursorEvent, TokenBucket,
     };
 
     #[test]
     fn enforces_spec_first_broker_position_and_book_invariants() {
-        // 1. BrokerSession: TWS socket + 1100/1101/1102 + StreamCursor + TokenBucket + Bulkhead
+        // 1. BrokerSession: coordinated `atomic` handshake & TWS 1100/1101/resubscribe
         let mut broker = BrokerSession::new(
             TokenBucket::Ready { tokens: 50, capacity: 50 },
             Bulkhead::Available { in_flight: 0, limit: 8 },
@@ -1099,36 +1098,26 @@ mod ibkr_order_entry_e2e {
         )
         .expect("initial BrokerSession valid");
 
-        broker.link = broker
-            .link
-            .transition(IbkrLinkEvent::SocketConnected, IbkrLink::Up)
-            .unwrap();
-        assert_eq!(
-            broker.check_invariants(),
-            Err(TransitionError::InvariantViolation(
-                "!(socket == Disconnected && link == Up)"
-            ))
-        );
+        // Out-of-order atomic handshake is rejected without mutating state
+        assert!(broker
+            .complete_handshake(Connection::Connected { session_id: "tws-1".to_string() })
+            .is_err());
+        assert_eq!(broker.socket, Connection::Disconnected);
+        assert_eq!(broker.link, IbkrLink::Down);
 
-        broker.socket = broker
-            .socket
-            .transition(ConnectionEvent::Connect, Connection::Connecting { attempt: 1 })
-            .unwrap()
-            .transition(
-                ConnectionEvent::ConnectedOk,
-                Connection::Connected { session_id: "tws-1".to_string() },
-            )
+        broker
+            .begin_connect(Connection::Connecting { attempt: 1 })
             .unwrap();
+        broker
+            .complete_handshake(Connection::Connected { session_id: "tws-1".to_string() })
+            .unwrap();
+        assert_eq!(broker.link, IbkrLink::Up);
         assert_eq!(broker.check_invariants(), Ok(()));
 
-        broker.link = broker
-            .link
-            .transition(IbkrLinkEvent::Tws1100, IbkrLink::LinkLost)
-            .unwrap()
-            .transition(IbkrLinkEvent::Tws1101, IbkrLink::Resubscribing)
-            .unwrap()
-            .transition(IbkrLinkEvent::QuotesResubscribed, IbkrLink::Up)
-            .unwrap();
+        broker.handle_tws1100().unwrap();
+        broker.handle_tws1101().unwrap();
+        broker.finish_resubscribe().unwrap();
+        assert_eq!(broker.link, IbkrLink::Up);
 
         // StreamCursor rejects duplicate broker sequence numbers
         broker.event_stream = broker

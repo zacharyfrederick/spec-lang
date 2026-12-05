@@ -40,13 +40,13 @@ fn build_entry_plan(symbol: String, is_short: bool, equity: f64, entry: f64, sto
 fn build_exit_plan(campaign_id: String, symbol: String, qty: u64, exit_pct: f64) -> Result<ExitPlan, String> implement;
 fn build_stop_move_plan(campaign_id: String, target_stop: f64) -> Result<StopMovePlan, String> implement;
 
-// External I/O holes (IBKR TWS adapter, market data, SQLite audit outbox, Django journal export)
-effect req_mkt_data(symbol: String) -> Result<(), String> implement;
-effect cancel_mkt_data(symbol: String) -> Result<(), String> implement;
-effect submit_market_entry_with_stop(plan: EntryPlan, idempotency_key: String) -> Result<u64, String> implement;
-effect submit_market_exit(plan: ExitPlan, order_id: String) -> Result<u64, String> implement;
-effect resize_stop(broker_order_id: u64, quantity: u64, stop_price: f64) -> Result<(), String> implement;
-effect cancel_order(broker_order_id: u64) -> Result<(), String> implement;
-effect fetch_broker_snapshot(account_label: String) -> Result<u64, String> implement;
+// External I/O holes (non-blocking `async effect` for TWS/HTTP; sync `effect` for local SQLite)
+async effect req_mkt_data(symbol: String) -> Result<(), String> implement;
+async effect cancel_mkt_data(symbol: String) -> Result<(), String> implement;
+async effect submit_market_entry_with_stop(plan: EntryPlan, idempotency_key: String) -> Result<u64, String> implement;
+async effect submit_market_exit(plan: ExitPlan, order_id: String) -> Result<u64, String> implement;
+async effect resize_stop(broker_order_id: u64, quantity: u64, stop_price: f64) -> Result<(), String> implement;
+async effect cancel_order(broker_order_id: u64) -> Result<(), String> implement;
+async effect fetch_broker_snapshot(account_label: String) -> Result<u64, String> implement;
 effect flush_audit_outbox(event_json: String) -> Result<(), String> implement;
-effect export_journal_campaign(payload_json: String) -> Result<u16, String> implement;
+async effect export_journal_campaign(payload_json: String) -> Result<u16, String> implement;
