@@ -1,6 +1,8 @@
-// IBKR TWS socket + upstream link state (TWS 1100 link lost, 1101 data lost, 1102 restored).
+// IBKR broker session: TWS socket, upstream 1100/1101/1102 link, ordered event cursor,
+// API concurrency bulkhead, and error circuit breaker.
 
-use std::net::Connection;
+use std::net::{Connection, StreamCursor};
+use std::resilience::{Bulkhead, CircuitBreaker};
 
 enum IbkrLink {
     Down
@@ -21,13 +23,15 @@ enum IbkrLink {
         -> Down on SocketDisconnected,
 }
 
-system BrokerConnection {
+system BrokerSession {
     socket: Connection = Disconnected,
     link: IbkrLink = Down,
+    event_stream: StreamCursor = Idle,
+    api_bulkhead: Bulkhead,
+    api_breaker: CircuitBreaker,
 }
 
-invariant BrokerConnection {
-    // Cannot claim IBKR upstream link is Up when the TWS socket is Disconnected or Closed
+invariant BrokerSession {
     !(socket == Disconnected && link == Up);
     !(socket == Closed && link == Up);
 }

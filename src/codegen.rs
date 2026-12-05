@@ -674,9 +674,11 @@ fn rewrite_system_expr(
     enum_map: &HashMap<&str, &EnumDef>,
 ) -> String {
     let mut variant_to_enum: HashMap<&str, &str> = HashMap::new();
+    let mut field_to_enum: HashMap<&str, &EnumDef> = HashMap::new();
     for f in &s.fields {
         let base_ty = f.ty.split('<').next().unwrap_or(&f.ty);
         if let Some(e) = enum_map.get(base_ty) {
+            field_to_enum.insert(f.name.as_str(), *e);
             for v in &e.variants {
                 if v.fields.is_empty() {
                     variant_to_enum.insert(v.name.as_str(), e.name.as_str());
@@ -685,7 +687,7 @@ fn rewrite_system_expr(
         }
     }
 
-    rewrite_system_expr_with_bound(expr, s, &variant_to_enum, &[])
+    rewrite_system_expr_with_bound(expr, s, &field_to_enum, &variant_to_enum, &[])
 }
 
 fn collection_iter_method(s: &SystemDef, field_name: &str) -> &'static str {
@@ -700,12 +702,14 @@ fn collection_iter_method(s: &SystemDef, field_name: &str) -> &'static str {
 fn rewrite_system_expr_with_bound(
     expr: &str,
     s: &SystemDef,
+    field_to_enum: &HashMap<&str, &EnumDef>,
     variant_to_enum: &HashMap<&str, &str>,
     bound_vars: &[String],
 ) -> String {
     let mut out = String::new();
     let chars: Vec<char> = expr.chars().collect();
     let mut i = 0;
+    let mut active_field_enum: Option<&EnumDef> = None;
 
     while i < chars.len() {
         if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
@@ -721,8 +725,15 @@ fn rewrite_system_expr_with_bound(
                     let iter_fn = collection_iter_method(s, &col);
                     let mut next_bound = bound_vars.to_vec();
                     next_bound.push(var.clone());
-                    let inner = rewrite_system_expr_with_bound(&body, s, variant_to_enum, &next_bound);
+                    let inner = rewrite_system_expr_with_bound(
+                        &body,
+                        s,
+                        field_to_enum,
+                        variant_to_enum,
+                        &next_bound,
+                    );
                     out.push_str(&format!("self.{}.{}().all(|{}| {})", col, iter_fn, var, inner));
+                    active_field_enum = None;
                     i = next_i;
                     continue;
                 }
@@ -734,11 +745,18 @@ fn rewrite_system_expr_with_bound(
                     let iter_fn = collection_iter_method(s, &col);
                     let mut next_bound = bound_vars.to_vec();
                     next_bound.push(var.clone());
-                    let inner = rewrite_system_expr_with_bound(&body, s, variant_to_enum, &next_bound);
+                    let inner = rewrite_system_expr_with_bound(
+                        &body,
+                        s,
+                        field_to_enum,
+                        variant_to_enum,
+                        &next_bound,
+                    );
                     out.push_str(&format!(
                         "__spec_sum(self.{}.{}().map(|{}| {}))",
                         col, iter_fn, var, inner
                     ));
+                    active_field_enum = None;
                     i = next_i;
                     continue;
                 }
@@ -750,11 +768,18 @@ fn rewrite_system_expr_with_bound(
                     let iter_fn = collection_iter_method(s, &col);
                     let mut next_bound = bound_vars.to_vec();
                     next_bound.push(var.clone());
-                    let inner = rewrite_system_expr_with_bound(&body, s, variant_to_enum, &next_bound);
+                    let inner = rewrite_system_expr_with_bound(
+                        &body,
+                        s,
+                        field_to_enum,
+                        variant_to_enum,
+                        &next_bound,
+                    );
                     out.push_str(&format!(
                         "self.{}.{}().filter(|{}| {}).count()",
                         col, iter_fn, var, inner
                     ));
+                    active_field_enum = None;
                     i = next_i;
                     continue;
                 }
@@ -764,15 +789,34 @@ fn rewrite_system_expr_with_bound(
             let prev_is_dot = start > 0 && chars[start - 1] == '.';
             if prev_is_dot || bound_vars.iter().any(|b| b == &ident) {
                 out.push_str(&ident);
+                active_field_enum = None;
             } else if s.fields.iter().any(|f| f.name == ident) {
                 out.push_str(&format!("self.{}", ident));
+                active_field_enum = field_to_enum.get(ident.as_str()).copied();
+            } else if let Some(en) = active_field_enum {
+                if en
+                    .variants
+                    .iter()
+                    .any(|v| v.name == ident && v.fields.is_empty())
+                {
+                    out.push_str(&format!("{}::{}", en.name, ident));
+                } else if let Some(enum_name) = variant_to_enum.get(ident.as_str()) {
+                    out.push_str(&format!("{}::{}", enum_name, ident));
+                } else {
+                    out.push_str(&ident);
+                }
+                active_field_enum = None;
             } else if let Some(enum_name) = variant_to_enum.get(ident.as_str()) {
                 out.push_str(&format!("{}::{}", enum_name, ident));
             } else {
                 out.push_str(&ident);
             }
         } else {
-            out.push(chars[i]);
+            let c = chars[i];
+            if matches!(c, '&' | '|' | '(' | ')' | '{' | '}' | ';' | ',') {
+                active_field_enum = None;
+            }
+            out.push(c);
             i += 1;
         }
     }

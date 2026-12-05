@@ -1041,12 +1041,18 @@ fn multi_file_ibkr_order_entry_compiles_and_passes_e2e_tests() {
 #[cfg(test)]
 mod ibkr_order_entry_e2e {
     use super::*;
-    use mod_ibkr_link::{Connection, ConnectionEvent};
+    use mod_book::VersionedCache;
+    use mod_broker::{Bulkhead, CircuitBreaker, Connection, ConnectionEvent, StreamCursor, StreamCursorEvent};
 
     #[test]
-    fn enforces_tws_1100_1101_campaign_stop_and_order_invariants() {
-        // 1. BrokerConnection invariant: link cannot be Up while socket is Disconnected
-        let mut broker = BrokerConnection::new().expect("initial Down + Disconnected valid");
+    fn enforces_spec_first_broker_position_and_book_invariants() {
+        // 1. BrokerSession: TWS socket + 1100/1101/1102 + StreamCursor + Bulkhead
+        let mut broker = BrokerSession::new(
+            Bulkhead::Available { in_flight: 0, limit: 8 },
+            CircuitBreaker::Closed { failures: 0 },
+        )
+        .expect("initial BrokerSession valid");
+
         broker.link = broker
             .link
             .transition(IbkrLinkEvent::SocketConnected, IbkrLink::Up)
@@ -1058,7 +1064,6 @@ mod ibkr_order_entry_e2e {
             ))
         );
 
-        // Connect TWS socket -> valid, then simulate TWS 1100 -> 1101 -> resubscribe -> Up
         broker.socket = broker
             .socket
             .transition(ConnectionEvent::Connect, Connection::Connecting { attempt: 1 })
@@ -1078,209 +1083,181 @@ mod ibkr_order_entry_e2e {
             .unwrap()
             .transition(IbkrLinkEvent::QuotesResubscribed, IbkrLink::Up)
             .unwrap();
-        assert_eq!(broker.link, IbkrLink::Up);
 
-        // 2. Campaign + ProtectiveStop full lifecycle: PendingEntry -> Active -> Resize -> Closed
-        let mut pos = CampaignPosition::new(
-            "camp-1".to_string(),
-            "NVDA".to_string(),
-            Campaign::PendingEntry { original_stop: 120.0 },
-        )
-        .unwrap();
+        // StreamCursor rejects duplicate broker sequence numbers
+        broker.event_stream = broker
+            .event_stream
+            .transition(StreamCursorEvent::StartSync, StreamCursor::Syncing)
+            .unwrap()
+            .transition(StreamCursorEvent::Synced, StreamCursor::Live { seq: 10 })
+            .unwrap();
+        assert_eq!(
+            broker
+                .event_stream
+                .clone()
+                .transition(StreamCursorEvent::Message, StreamCursor::Live { seq: 10 }),
+            Err(TransitionError::InvariantViolation("next.seq > prev.seq"))
+        );
 
-        pos.campaign = pos
-            .campaign
+        // 2. Unified SymbolPosition: no separate lock sets needed; stop_qty == qty is structural
+        let pos = SymbolPosition::Flat
             .transition(
-                CampaignEvent::EntryFill,
-                Campaign::Active {
-                    quantity: 100,
-                    initial_quantity: 100,
+                SymbolPositionEvent::SubmitEntry,
+                SymbolPosition::Entering { order_qty: 100, original_stop: 120.0 },
+            )
+            .unwrap();
+
+        // Cannot enter Protected with mismatched stop_qty != qty
+        assert_eq!(
+            pos.clone().transition(
+                SymbolPositionEvent::EntryFilled,
+                SymbolPosition::Protected {
+                    qty: 100,
                     avg_price: 125.0,
-                    original_stop: 120.0,
+                    stop_qty: 80,
+                    stop_price: 120.0,
+                    stop_version: 1,
                 },
-            )
-            .unwrap();
-
-        pos.stop = pos
-            .stop
-            .transition(
-                ProtectiveStopEvent::StopPlaced,
-                ProtectiveStop::Pending { expected_qty: 100, expected_stop: 120.0 },
-            )
-            .unwrap()
-            .transition(
-                ProtectiveStopEvent::StopConfirmed,
-                ProtectiveStop::Active { stop_qty: 100, stop_price: 120.0 },
-            )
-            .unwrap()
-            .transition(
-                ProtectiveStopEvent::ResizeRequested,
-                ProtectiveStop::ResizePending { expected_qty: 50, expected_stop: 125.0 },
-            )
-            .unwrap()
-            .transition(
-                ProtectiveStopEvent::ResizeSent,
-                ProtectiveStop::ResizeSubmitted { expected_qty: 50, expected_stop: 125.0 },
-            )
-            .unwrap()
-            .transition(
-                ProtectiveStopEvent::ResizeConfirmed,
-                ProtectiveStop::Active { stop_qty: 50, stop_price: 125.0 },
-            )
-            .unwrap();
-        assert_eq!(pos.stop.state_name(), "Active");
-
-        // 3. DayOrder enforces strictly increasing partial fills
-        let ord = DayOrder::Submitted { quantity: 100 }
-            .transition(DayOrderEvent::PartialFill, DayOrder::Partial { quantity: 100, filled: 40 })
-            .unwrap();
-        assert_eq!(
-            ord.clone().transition(
-                DayOrderEvent::PartialFill,
-                DayOrder::Partial { quantity: 100, filled: 40 },
             ),
-            Err(TransitionError::InvariantViolation("next.filled > prev.filled"))
+            Err(TransitionError::InvariantViolation("stop_qty == qty"))
         );
-        let filled = ord
-            .transition(DayOrderEvent::PartialFill, DayOrder::Partial { quantity: 100, filled: 70 })
-            .unwrap()
-            .transition(DayOrderEvent::FullFill, DayOrder::Filled { filled: 100, avg_price: 125.2 })
-            .unwrap();
-        assert!(filled.is_terminal());
 
-        // 4. Per-symbol mutation lock blocks concurrent exit while entry is in flight
-        let lock = SymbolLock::Unlocked
+        let pos = pos
             .transition(
-                SymbolLockEvent::AcquireEntry,
-                SymbolLock::EntryInFlight { request_id: "req-1".to_string() },
+                SymbolPositionEvent::EntryFilled,
+                SymbolPosition::Protected {
+                    qty: 100,
+                    avg_price: 125.0,
+                    stop_qty: 100,
+                    stop_price: 120.0,
+                    stop_version: 1,
+                },
             )
             .unwrap();
-        assert!(matches!(
-            lock.clone().transition(
-                SymbolLockEvent::AcquireExit,
-                SymbolLock::ExitInFlight { campaign_id: "camp-1".to_string() },
-            ),
-            Err(TransitionError::InvalidTransition { .. })
-        ));
-        let unlocked = lock
-            .transition(SymbolLockEvent::Release, SymbolLock::Unlocked)
-            .unwrap();
-        assert_eq!(unlocked, SymbolLock::Unlocked);
 
-        // 5. PartialExitWorkflow enforces pre-reduced stop math: exit_qty + target_stop_qty == position_qty
-        assert_eq!(
-            PartialExitWorkflow::Idle.transition(
-                PartialExitWorkflowEvent::StartPartialExit,
-                PartialExitWorkflow::PreReducingStop {
-                    position_qty: 100,
-                    exit_qty: 40,
-                    target_stop_qty: 80, // wrong! 40 + 80 != 100
-                },
-            ),
-            Err(TransitionError::InvariantViolation(
-                "exit_qty + target_stop_qty == position_qty"
-            ))
-        );
-        let wf = PartialExitWorkflow::Idle
+        // ModifyingStop enforces strictly increasing stop version (supersede safe)
+        let mod_stop = pos
             .transition(
-                PartialExitWorkflowEvent::StartPartialExit,
-                PartialExitWorkflow::PreReducingStop {
-                    position_qty: 100,
-                    exit_qty: 40,
-                    target_stop_qty: 60,
-                },
-            )
-            .unwrap()
-            .transition(
-                PartialExitWorkflowEvent::StopResizeSent,
-                PartialExitWorkflow::AwaitingStopConfirm {
-                    position_qty: 100,
-                    exit_qty: 40,
-                    target_stop_qty: 60,
-                },
-            )
-            .unwrap()
-            .transition(
-                PartialExitWorkflowEvent::StopResizeConfirmed,
-                PartialExitWorkflow::SubmittingExit { exit_qty: 40 },
-            )
-            .unwrap();
-        assert_eq!(wf.state_name(), "SubmittingExit");
-
-        // 6. StopMutationTracker enforces strictly increasing version on supersede
-        let tracker = StopMutationTracker::Idle
-            .transition(
-                StopMutationTrackerEvent::SendMutation,
-                StopMutationTracker::InFlight {
-                    broker_order_id: 500,
-                    expected_qty: 60,
-                    expected_stop: 122.0,
-                    version: 1,
-                },
-            )
-            .unwrap();
-        assert_eq!(
-            tracker.clone().transition(
-                StopMutationTrackerEvent::SupersedeMutation,
-                StopMutationTracker::InFlight {
-                    broker_order_id: 500,
-                    expected_qty: 60,
-                    expected_stop: 124.0,
-                    version: 1, // stale version rejected
-                },
-            ),
-            Err(TransitionError::InvariantViolation("next.version > prev.version"))
-        );
-        let superseded = tracker
-            .transition(
-                StopMutationTrackerEvent::SupersedeMutation,
-                StopMutationTracker::InFlight {
-                    broker_order_id: 500,
-                    expected_qty: 60,
-                    expected_stop: 124.0,
+                SymbolPositionEvent::RequestStopMove,
+                SymbolPosition::ModifyingStop {
+                    qty: 100,
+                    avg_price: 125.0,
+                    target_stop_qty: 100,
+                    target_stop_price: 122.0,
                     version: 2,
                 },
             )
             .unwrap();
-        assert_eq!(superseded.state_name(), "InFlight");
 
-        // 7. OrderEntryApp Map collection invariants (`forall`, `sum`, `count`)
-        let mut exposures = BTreeMap::new();
-        exposures.insert(
+        // While ModifyingStop, starting a partial exit is structurally impossible (no lock set needed!)
+        assert!(matches!(
+            mod_stop.clone().transition(
+                SymbolPositionEvent::RequestPartialExit,
+                SymbolPosition::PreReducingStop {
+                    qty: 100,
+                    exit_qty: 40,
+                    target_stop_qty: 60,
+                    stop_price: 122.0,
+                    stop_version: 2,
+                },
+            ),
+            Err(TransitionError::InvalidTransition { .. })
+        ));
+
+        // Superseding with stale version is rejected; higher version succeeds
+        assert_eq!(
+            mod_stop.clone().transition(
+                SymbolPositionEvent::SupersedeStopMove,
+                SymbolPosition::ModifyingStop {
+                    qty: 100,
+                    avg_price: 125.0,
+                    target_stop_qty: 100,
+                    target_stop_price: 124.0,
+                    version: 2,
+                },
+            ),
+            Err(TransitionError::InvariantViolation("next.version > prev.version"))
+        );
+
+        let pos = mod_stop
+            .transition(
+                SymbolPositionEvent::SupersedeStopMove,
+                SymbolPosition::ModifyingStop {
+                    qty: 100,
+                    avg_price: 125.0,
+                    target_stop_qty: 100,
+                    target_stop_price: 124.0,
+                    version: 3,
+                },
+            )
+            .unwrap()
+            .transition(
+                SymbolPositionEvent::StopMoveConfirmed,
+                SymbolPosition::Protected {
+                    qty: 100,
+                    avg_price: 125.0,
+                    stop_qty: 100,
+                    stop_price: 124.0,
+                    stop_version: 3,
+                },
+            )
+            .unwrap();
+
+        // PreReducingStop enforces exit_qty + target_stop_qty == qty before Exiting
+        let exiting = pos
+            .transition(
+                SymbolPositionEvent::RequestPartialExit,
+                SymbolPosition::PreReducingStop {
+                    qty: 100,
+                    exit_qty: 40,
+                    target_stop_qty: 60,
+                    stop_price: 124.0,
+                    stop_version: 3,
+                },
+            )
+            .unwrap()
+            .transition(
+                SymbolPositionEvent::StopPreReduced,
+                SymbolPosition::Exiting {
+                    qty: 100,
+                    exit_qty: 40,
+                    stop_qty: 60,
+                    stop_price: 124.0,
+                    stop_version: 4,
+                },
+            )
+            .unwrap();
+
+        // 3. OrderEntryApp Map invariants directly over live `books` (no shadow exposure struct)
+        let mut books = BTreeMap::new();
+        books.insert(
             "NVDA".to_string(),
-            SymbolExposure {
+            SymbolBook {
                 symbol: "NVDA".to_string(),
                 broker_qty: 100,
-                campaign_qty: 100,
                 live_stop_qty: 60,
                 open_exit_qty: 40,
-            },
-        );
-        exposures.insert(
-            "AAPL".to_string(),
-            SymbolExposure {
-                symbol: "AAPL".to_string(),
-                broker_qty: 50,
-                campaign_qty: 50,
-                live_stop_qty: 50,
-                open_exit_qty: 0,
+                position: exiting,
+                reconcile: ReconcileState::Synced,
+                quote: VersionedCache::Empty,
+                entry_dedup: Idempotency::New,
             },
         );
         let mut app = OrderEntryApp::new(
             broker,
+            books,
             BTreeMap::new(),
-            BTreeMap::new(),
-            exposures,
+            Outbox::Pending { msg: "audit:init".to_string() },
         )
-        .expect("balanced multi-symbol book passes forall/sum/count invariants");
+        .expect("balanced live book passes forall/sum/count invariants");
         assert_eq!(app.check_invariants(), Ok(()));
 
-        // Over-protect NVDA (100 stop + 40 exit > 100 broker) -> caught by compiled `forall` invariant!
-        app.exposures.get_mut("NVDA").unwrap().live_stop_qty = 100;
+        // Over-protecting NVDA is immediately caught by the compiled Map invariant
+        app.books.get_mut("NVDA").unwrap().live_stop_qty = 100;
         assert_eq!(
             app.check_invariants(),
             Err(TransitionError::InvariantViolation(
-                "forall e in exposures { e.live_stop_qty + e.open_exit_qty <= e.broker_qty }"
+                "forall b in books { b.live_stop_qty + b.open_exit_qty <= b.broker_qty }"
             ))
         );
     }

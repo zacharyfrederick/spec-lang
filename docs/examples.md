@@ -45,15 +45,13 @@ specc check examples/trading_desk/desk.spec
 specc test examples/trading_desk/desk.spec
 ```
 
-## Multi-File Program: IBKR Order Entry
+## Multi-File Program: IBKR Order Entry (Spec-First Redesign)
 
-[`examples/ibkr_order_entry/`](../examples/ibkr_order_entry/) models a real IBKR day/swing order entry coordinator across five files:
+[`examples/ibkr_order_entry/`](../examples/ibkr_order_entry/) is a clean, spec-first IBKR order entry architecture across three files using `std::net`, `std::ops`, `std::resilience`, and `std::sync`:
 
-- [`ibkr_link.spec`](../examples/ibkr_order_entry/ibkr_link.spec) — TWS socket (`std::net::Connection`) + IBKR upstream link (`Tws1100` link lost, `Tws1101` data-lost resubscribe, `Tws1102` restored)
-- [`campaign.spec`](../examples/ibkr_order_entry/campaign.spec) — `Campaign`, `ProtectiveStop` (all 8 stop states), and `DayOrder`
-- [`locks.spec`](../examples/ibkr_order_entry/locks.spec) — per-symbol mutation serialization (`SymbolLock`) + `Idempotency`
-- [`stop_workflow.spec`](../examples/ibkr_order_entry/stop_workflow.spec) — pre-reduced stop exit workflow (`exit_qty + target_stop_qty == position_qty`) and superseded stop-mutation version tracking (`next.version > prev.version`)
-- [`order_entry.spec`](../examples/ibkr_order_entry/order_entry.spec) — `OrderEntryApp` with `forall`, `sum`, and `count` `Map` invariants preventing over-protection across all symbols (`e.live_stop_qty + e.open_exit_qty <= e.broker_qty`)
+- [`broker.spec`](../examples/ibkr_order_entry/broker.spec) — TWS socket (`std::net::Connection`), upstream `IbkrLink` (`Tws1100`/`1101`/`1102`), `StreamCursor`, `Bulkhead`, and `CircuitBreaker`
+- [`book.spec`](../examples/ibkr_order_entry/book.spec) — unified `SymbolPosition` (eliminates separate lock sets, illegal `Campaign × StopState` states, and nullable `PendingStopMutation`), `ReconcileState`, and `SymbolBook` with `VersionedCache<Quote>` + `Idempotency`
+- [`order_entry.spec`](../examples/ibkr_order_entry/order_entry.spec) — `OrderEntryApp` with `GracefulShutdown`, `Outbox`, `Retrying`, and `forall`/`sum`/`count` `Map` invariants directly over live `books` (`b.live_stop_qty + b.open_exit_qty <= b.broker_qty`)
 
 ```bash
 specc check examples/ibkr_order_entry/order_entry.spec
