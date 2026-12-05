@@ -93,6 +93,64 @@ pub fn generate_rust(file: &SpecFile) -> String {
     generate_rust_package(&pkg)
 }
 
+/// Generates a starter `holes.rs` file implementing `gen_spec::Holes` with `todo!()` bodies.
+pub fn generate_holes_scaffold(pkg: &LoadedPackage, gen_mod: &str) -> String {
+    let mut out = String::new();
+    let holes: Vec<&HoleDef> = pkg
+        .root
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Hole(h) => Some(h),
+            _ => None,
+        })
+        .collect();
+
+    writeln!(out, "// Starter implementation of `{}::Holes`.", gen_mod).unwrap();
+    writeln!(out, "// Fill in each `todo!()` body; do not edit `{}.rs`.", gen_mod).unwrap();
+    writeln!(out).unwrap();
+    if holes.is_empty() {
+        writeln!(out, "// No `implement;` holes declared in the spec.").unwrap();
+        return out;
+    }
+
+    writeln!(out, "use crate::{}::Holes;", gen_mod).unwrap();
+    if uses_type(&pkg.root, "Map") {
+        writeln!(out, "use std::collections::BTreeMap;").unwrap();
+    }
+    if uses_type(&pkg.root, "Set") {
+        writeln!(out, "use std::collections::BTreeSet;").unwrap();
+    }
+    writeln!(out).unwrap();
+    writeln!(out, "pub struct AppHoles;").unwrap();
+    writeln!(out).unwrap();
+    writeln!(out, "impl Holes for AppHoles {{").unwrap();
+    for h in &holes {
+        let params: Vec<String> = h
+            .params
+            .iter()
+            .map(|p| format!("{}: {}", p.name, map_rust_type(&p.ty)))
+            .collect();
+        let ret = h
+            .ret_ty
+            .as_ref()
+            .map(|r| format!(" -> {}", map_rust_type(r)))
+            .unwrap_or_default();
+        writeln!(
+            out,
+            "    fn {}(&self, {}){} {{",
+            h.name,
+            params.join(", "),
+            ret
+        )
+        .unwrap();
+        writeln!(out, "        todo!(\"implement {}\")", h.name).unwrap();
+        writeln!(out, "    }}",).unwrap();
+    }
+    writeln!(out, "}}").unwrap();
+    out
+}
+
 fn emit_file_items(
     out: &mut String,
     file: &SpecFile,

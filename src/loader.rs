@@ -9,6 +9,8 @@ const STD_RESILIENCE: &str = include_str!("../std/resilience.spec");
 const STD_SYNC: &str = include_str!("../std/sync.spec");
 const STD_FLOW: &str = include_str!("../std/flow.spec");
 
+pub const STD_MODULES: &[&str] = &["resilience", "sync", "flow"];
+
 #[derive(Debug, Clone)]
 pub struct LoadedPackage {
     pub root: SpecFile,

@@ -15,17 +15,24 @@ Instead of prompting an LLM with ambiguous prose and reviewing thousands of line
 ## Quickstart
 
 ```bash
-# Check a spec for graph/semantic errors (unknown states, transitions out of `!`, unreachable states, etc.)
-cargo run -- check examples/position.spec
+# Install `specc` locally onto your PATH
+cargo install --path .
 
-# Compile a spec into a standalone Rust module
-cargo run -- build examples/position.spec -o /tmp/position_gen.rs
+# Scaffold a ready-to-run Cargo project wired to app.spec
+specc new my-app && cd my-app && cargo test
 
-# Verify the generated Rust compiles and passes generated tests
-rustc --edition=2024 --test /tmp/position_gen.rs -o /tmp/position_test && /tmp/position_test
+# Validate a file or an entire directory of specs
+specc check examples/
 
-# Run the compiler's own end-to-end + README golden test suite
-cargo test
+# Compile + run rustc --test in one command
+specc test examples/api_gateway.spec
+
+# Build generated Rust + scaffold a starter `impl Holes` file (won't overwrite existing holes.rs)
+specc build examples/webhook_retrying.spec -o src/gen_spec.rs --holes src/holes.rs
+
+# Browse embedded std:: modules
+specc std
+specc std resilience
 ```
 
 ## Primitives (v1 — 100% compiled)
@@ -144,6 +151,7 @@ See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world
 │   ├── check.rs                 # State-graph & cross-module validator
 │   └── codegen.rs               # Rust + modules + guards + systems + Holes codegen
 └── tests/
+    ├── cli_tests.rs             # CLI tests (check, build --holes, test, new, std)
     ├── compiler_tests.rs        # Graph validation, golden diff, and rustc e2e tests
     └── golden/
         └── readme_example.rs    # Checked-in compiled output of the README example

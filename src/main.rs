@@ -1,75 +1,437 @@
 use std::env;
 use std::fs;
-use std::path::PathBuf;
-use std::process;
+use std::path::{Path, PathBuf};
+use std::process::{self, Command};
 
+use spec_lang::ast::Item;
+use spec_lang::codegen::{generate_holes_scaffold, generate_rust_package};
+use spec_lang::loader::{STD_MODULES, std_module_source};
 use spec_lang::{check_file, compile_file_to_rust};
 
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
 fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() < 3 {
-        eprintln!("Usage:");
-        eprintln!("  specc check <file.spec>");
-        eprintln!("  specc build <file.spec> [-o <output.rs>]");
-        process::exit(2);
+    let args: Vec<String> = env::args().skip(1).collect();
+    if args.is_empty() {
+        print_help();
+        process::exit(0);
     }
 
-    let cmd = args[1].as_str();
-    let input = PathBuf::from(&args[2]);
+    match args[0].as_str() {
+        "-h" | "--help" | "help" => {
+            print_help();
+        }
+        "-V" | "--version" => {
+            println!("specc {}", VERSION);
+        }
+        "check" => cmd_check(&args[1..]),
+        "build" => cmd_build(&args[1..]),
+        "test" => cmd_test(&args[1..]),
+        "new" => cmd_new(&args[1..]),
+        "std" => cmd_std(&args[1..]),
+        other => {
+            eprintln!("error: unknown command '{}'\n", other);
+            print_help();
+            process::exit(2);
+        }
+    }
+}
 
-    match cmd {
-        "check" => match check_file(&input) {
+fn print_help() {
+    println!(
+        "specc {VERSION} — spec-lang v1 compiler
+
+USAGE:
+    specc <COMMAND> [OPTIONS]
+
+COMMANDS:
+    check <path>...            Validate one or more .spec files or directories
+    build <file.spec> [OPTS]   Compile a .spec file to standalone Rust
+                                 -o <out.rs>       Write generated Rust to file (default: stdout)
+                                 --holes <file.rs> Scaffold starter `impl Holes` (no overwrite)
+                                 --force           Overwrite existing --holes file
+    test <path>...             Compile .spec file(s) and run `rustc --test`
+    new <name>                 Scaffold a ready-to-run Cargo crate wired to app.spec
+    std [module]               List embedded std:: modules, or print a module's spec
+
+FLAGS:
+    -h, --help                 Show this help message
+    -V, --version              Print version"
+    );
+}
+
+fn collect_spec_files(paths: &[String]) -> Vec<PathBuf> {
+    if paths.is_empty() {
+        eprintln!("error: expected at least one .spec file or directory");
+        process::exit(2);
+    }
+    let mut out = Vec::new();
+    for p in paths {
+        let pb = PathBuf::from(p);
+        if pb.is_dir() {
+            let mut entries: Vec<PathBuf> = match fs::read_dir(&pb) {
+                Ok(rd) => rd
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("spec"))
+                    .collect(),
+                Err(e) => {
+                    eprintln!("error: failed to read directory '{}': {}", pb.display(), e);
+                    process::exit(1);
+                }
+            };
+            entries.sort();
+            out.extend(entries);
+        } else {
+            out.push(pb);
+        }
+    }
+    if out.is_empty() {
+        eprintln!("error: no .spec files found");
+        process::exit(1);
+    }
+    out
+}
+
+fn cmd_check(args: &[String]) {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc check <file.spec | dir>...");
+        return;
+    }
+    let files = collect_spec_files(args);
+    let mut failed = 0;
+
+    for input in &files {
+        match check_file(input) {
             Ok(pkg) => {
                 println!(
-                    "ok: {} ({} items, {} imported modules verified)",
+                    "ok: {} ({} items, {} imported modules)",
                     input.display(),
                     pkg.root.items.len(),
                     pkg.modules.len()
                 );
             }
             Err(errs) => {
+                failed += 1;
                 for e in errs {
-                    eprintln!("error: {}", e);
+                    eprintln!("error [{}]: {}", input.display(), e);
                 }
-                process::exit(1);
             }
-        },
-        "build" => {
-            let mut out_path: Option<PathBuf> = None;
-            let mut i = 3;
-            while i < args.len() {
-                if args[i] == "-o" && i + 1 < args.len() {
-                    out_path = Some(PathBuf::from(&args[i + 1]));
-                    i += 2;
-                } else {
-                    eprintln!("error: unexpected argument '{}'", args[i]);
+        }
+    }
+
+    if failed > 0 {
+        eprintln!("\ncheck failed: {}/{} spec(s) had errors", failed, files.len());
+        process::exit(1);
+    }
+}
+
+fn cmd_build(args: &[String]) {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc build <file.spec> [-o <output.rs>] [--holes <holes.rs>] [--force]");
+        return;
+    }
+
+    let input = PathBuf::from(&args[0]);
+    let mut out_path: Option<PathBuf> = None;
+    let mut holes_path: Option<PathBuf> = None;
+    let mut force = false;
+
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "-o" | "--out" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected path after '{}'", args[i]);
                     process::exit(2);
                 }
+                out_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
             }
+            "--holes" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected path after '--holes'");
+                    process::exit(2);
+                }
+                holes_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--force" => {
+                force = true;
+                i += 1;
+            }
+            other => {
+                eprintln!("error: unexpected argument '{}'", other);
+                process::exit(2);
+            }
+        }
+    }
 
-            match compile_file_to_rust(&input) {
-                Ok(rust_code) => {
-                    if let Some(path) = out_path {
-                        if let Err(e) = fs::write(&path, &rust_code) {
-                            eprintln!("error: failed to write '{}': {}", path.display(), e);
-                            process::exit(1);
-                        }
-                        println!("built: {} -> {}", input.display(), path.display());
-                    } else {
-                        print!("{}", rust_code);
-                    }
+    let pkg = match check_file(&input) {
+        Ok(p) => p,
+        Err(errs) => {
+            for e in errs {
+                eprintln!("error: {}", e);
+            }
+            process::exit(1);
+        }
+    };
+
+    let rust_code = generate_rust_package(&pkg);
+    if let Some(path) = &out_path {
+        write_with_parents(path, &rust_code);
+        println!("built: {} -> {}", input.display(), path.display());
+    } else {
+        print!("{}", rust_code);
+    }
+
+    if let Some(hpath) = &holes_path {
+        if hpath.exists() && !force {
+            println!(
+                "skipped: {} already exists (pass --force to overwrite)",
+                hpath.display()
+            );
+        } else {
+            let gen_mod = out_path
+                .as_ref()
+                .and_then(|p| p.file_stem())
+                .and_then(|s| s.to_str())
+                .unwrap_or("gen_spec");
+            let scaffold = generate_holes_scaffold(&pkg, gen_mod);
+            write_with_parents(hpath, &scaffold);
+            println!("scaffolded holes: {}", hpath.display());
+        }
+    }
+}
+
+fn cmd_test(args: &[String]) {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc test <file.spec | dir>...");
+        return;
+    }
+    let files = collect_spec_files(args);
+    let tmp = env::temp_dir().join(format!("specc_test_{}", process::id()));
+    if let Err(e) = fs::create_dir_all(&tmp) {
+        eprintln!("error: failed to create temp dir: {}", e);
+        process::exit(1);
+    }
+
+    let mut failed = 0;
+    for (idx, input) in files.iter().enumerate() {
+        let rust_code = match compile_file_to_rust(input) {
+            Ok(code) => code,
+            Err(errs) => {
+                failed += 1;
+                for e in errs {
+                    eprintln!("error [{}]: {}", input.display(), e);
                 }
-                Err(errs) => {
-                    for e in errs {
-                        eprintln!("error: {}", e);
-                    }
-                    process::exit(1);
-                }
+                continue;
+            }
+        };
+
+        let stem = input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec");
+        let rs_path = tmp.join(format!("{}_{}.rs", idx, stem));
+        let bin_path = tmp.join(format!("{}_{}_bin", idx, stem));
+        write_with_parents(&rs_path, &rust_code);
+
+        let compile = Command::new("rustc")
+            .arg("--edition=2024")
+            .arg("--test")
+            .arg(&rs_path)
+            .arg("-o")
+            .arg(&bin_path)
+            .output();
+
+        match compile {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => {
+                failed += 1;
+                eprintln!("rustc failed for {}:", input.display());
+                eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+                continue;
+            }
+            Err(e) => {
+                eprintln!("error: failed to invoke rustc: {}", e);
+                process::exit(1);
             }
         }
-        other => {
-            eprintln!("error: unknown command '{}' (expected 'check' or 'build')", other);
-            process::exit(2);
+
+        let run = Command::new(&bin_path).output();
+        match run {
+            Ok(out) if out.status.success() => {
+                println!("test ok: {}", input.display());
+            }
+            Ok(out) => {
+                failed += 1;
+                eprintln!("tests failed for {}:", input.display());
+                eprintln!("{}", String::from_utf8_lossy(&out.stdout));
+                eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+            }
+            Err(e) => {
+                failed += 1;
+                eprintln!("error running test binary for {}: {}", input.display(), e);
+            }
         }
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+    if failed > 0 {
+        eprintln!("\ntest failed: {}/{} spec(s) failed", failed, files.len());
+        process::exit(1);
+    }
+    println!("\nall {} spec(s) compiled and passed", files.len());
+}
+
+fn cmd_new(args: &[String]) {
+    if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc new <project-dir>");
+        return;
+    }
+
+    let dir = PathBuf::from(&args[0]);
+    if dir.exists() {
+        eprintln!("error: target directory '{}' already exists", dir.display());
+        process::exit(1);
+    }
+
+    let pkg_name = dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("spec_app")
+        .replace('-', "_");
+
+    let starter_spec = r#"use std::resilience::Retrying;
+
+type TaskConfig {
+    endpoint: String,
+}
+
+system App {
+    config: TaskConfig,
+    delivery: Retrying<String, u16> = Idle,
+}
+
+effect send_request(endpoint: String, payload: String) -> Result<u16, String> implement;
+"#;
+
+    let spec_path = dir.join("app.spec");
+    write_with_parents(&spec_path, starter_spec);
+
+    let pkg = check_file(&spec_path).expect("starter spec must be valid");
+    let gen_rust = generate_rust_package(&pkg);
+    let holes_rust = generate_holes_scaffold(&pkg, "gen_spec");
+
+    let cargo_toml = format!(
+        r#"[package]
+name = "{pkg_name}"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+"#
+    );
+
+    let main_rs = r#"mod gen_spec;
+mod holes;
+
+use gen_spec::{App, Retrying, RetryingEvent, TaskConfig};
+
+fn main() {
+    let cfg = TaskConfig {
+        endpoint: "https://example.com/webhook".to_string(),
+    };
+    let mut app = App::new(cfg).expect("initial state is valid");
+    app.delivery = app
+        .delivery
+        .transition(
+            RetryingEvent::Start,
+            Retrying::InFlight {
+                req: "hello".to_string(),
+                attempt: 1,
+            },
+        )
+        .expect("start transition is valid");
+    println!("current state: {}", app.delivery.state_name());
+}
+"#;
+
+    write_with_parents(&dir.join("Cargo.toml"), &cargo_toml);
+    write_with_parents(&dir.join("src/gen_spec.rs"), &gen_rust);
+    write_with_parents(&dir.join("src/holes.rs"), &holes_rust);
+    write_with_parents(&dir.join("src/main.rs"), main_rs);
+
+    println!("created spec-lang Rust project at '{}'", dir.display());
+    println!("  - app.spec          (edit your specification here)");
+    println!("  - src/gen_spec.rs   (generated by specc — do not hand-edit)");
+    println!("  - src/holes.rs      (implement `Holes` here)");
+    println!("  - src/main.rs       (driver entrypoint)");
+    println!("\nNext:");
+    println!("  cd {} && cargo test", dir.display());
+}
+
+fn cmd_std(args: &[String]) {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc std [resilience | sync | flow]");
+        return;
+    }
+
+    if let Some(name) = args.first() {
+        match std_module_source(name) {
+            Some(src) => print!("{}", src),
+            None => {
+                eprintln!(
+                    "error: unknown std module '{}' (available: {})",
+                    name,
+                    STD_MODULES.join(", ")
+                );
+                process::exit(1);
+            }
+        }
+        return;
+    }
+
+    println!("Embedded standard library modules:\n");
+    for name in STD_MODULES {
+        let src = std_module_source(name).unwrap();
+        let pkg = spec_lang::check_source(src).unwrap();
+        let exports: Vec<String> = pkg
+            .root
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Enum(e) => {
+                    if e.type_params.is_empty() {
+                        Some(e.name.clone())
+                    } else {
+                        Some(format!("{}<{}>", e.name, e.type_params.join(", ")))
+                    }
+                }
+                Item::Type(t) => Some(t.name.clone()),
+                _ => None,
+            })
+            .collect();
+        println!("  std::{:<12} {}", name, exports.join(", "));
+    }
+    println!("\nRun `specc std <module>` to print a module's full specification.");
+}
+
+fn write_with_parents(path: &Path, content: &str) {
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Err(e) = fs::create_dir_all(parent) {
+                eprintln!(
+                    "error: failed to create directory '{}': {}",
+                    parent.display(),
+                    e
+                );
+                process::exit(1);
+            }
+        }
+    }
+    if let Err(e) = fs::write(path, content) {
+        eprintln!("error: failed to write '{}': {}", path.display(), e);
+        process::exit(1);
     }
 }
