@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use spec_lang::{check_source, compile_file_to_rust, compile_to_rust};
+use spec_lang::{check_source, compile_file_to_python, compile_file_to_rust, compile_to_rust};
 
 fn repo_file(rel: &str) -> String {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(rel);
@@ -1499,4 +1499,133 @@ mod wildcard_tests {
         .status()
         .expect("failed to run wildcard test binary");
     assert!(run.success(), "wildcard behavioral tests failed");
+}
+
+#[test]
+fn python_codegen_runs_and_enforces_invariants_and_atomics() {
+    let tmp = std::env::temp_dir().join("spec_lang_python_e2e");
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Coordinated intersection (`atomic` methods + `async def` hole)
+    let coord_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/coordinated_intersection.spec");
+    let mut coord_py = compile_file_to_python(&coord_path).expect("python codegen failed");
+    assert!(coord_py.contains("async def signal_hardware"));
+    coord_py.push_str(
+        r#"
+inter = CoordinatedIntersection.new()
+try:
+    inter.handover_to_ns()
+    raise AssertionError("expected out-of-order handover to fail")
+except TransitionError:
+    pass
+inter.east_west_to_yellow()
+inter.handover_to_ns()
+assert inter.north_south == TrafficLightGreen()
+assert inter.east_west == TrafficLightRed()
+"#,
+    );
+    let coord_py_path = tmp.join("coordinated_intersection.py");
+    fs::write(&coord_py_path, coord_py).unwrap();
+    let out = Command::new("python3").arg(&coord_py_path).output().unwrap();
+    assert!(
+        out.status.success(),
+        "python3 failed on coordinated_intersection.py:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // 2. Full multi-file `examples/ibkr_order_entry/order_entry.spec` (`forall`, filtered `sum`, `is Variant`, `atomic`)
+    let ibkr_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ibkr_order_entry/order_entry.spec");
+    let mut ibkr_py = compile_file_to_python(&ibkr_path).expect("python codegen failed on ibkr");
+    assert!(ibkr_py.contains("async def submit_market_entry_with_stop"));
+    ibkr_py.push_str(
+        r#"
+broker = BrokerSession.new(
+    TokenBucketReady(tokens=50, capacity=50),
+    BulkheadAvailable(in_flight=0, limit=8),
+    CircuitBreakerClosed(failures=0),
+)
+broker.begin_connect(ConnectionConnecting(attempt=1))
+broker.complete_handshake(ConnectionConnected(session_id="tws-1"))
+broker.handle_tws1100()
+broker.handle_tws1101()
+broker.finish_resubscribe()
+assert broker.link == IbkrLinkUp()
+
+pos = transition_campaign_position(
+    CampaignPositionFlat(),
+    CampaignPositionEvent.SUBMIT_LONG_ENTRY,
+    CampaignPositionEnteringLong(order_qty=60, original_stop=120.0),
+)
+pos = transition_campaign_position(
+    pos,
+    CampaignPositionEvent.ENTRY_FILLED,
+    CampaignPositionProtectedLong(qty=60, avg_price=125.0, stop_qty=60, stop_price=120.0, stop_version=1),
+)
+
+app = OrderEntryApp.new(
+    FeatureFlagEnabled(),
+    2,
+    broker,
+    {
+        "NVDA": BrokerSymbol(
+            symbol="NVDA",
+            broker_qty=60,
+            subscription=SubscriptionLive(watchers=1, last_seq=1),
+            quote=VersionedCacheEmpty(),
+            position_cache=VersionedCacheEmpty(),
+        ),
+        "TSLA": BrokerSymbol(
+            symbol="TSLA",
+            broker_qty=500,
+            subscription=SubscriptionLive(watchers=1, last_seq=1),
+            quote=VersionedCacheEmpty(),
+            position_cache=VersionedCacheEmpty(),
+        ),
+    },
+    {
+        "nvda-1": CampaignBook(
+            campaign_id="nvda-1",
+            symbol="NVDA",
+            campaign_qty=60,
+            live_stop_qty=60,
+            open_exit_qty=0,
+            position=pos,
+            reconcile=ReconcileStateSynced(),
+            override_approval=ApprovalPending(action="none"),
+            entry_dedup=IdempotencyNew(),
+        ),
+    },
+    {},
+    OutboxPending(msg="init"),
+)
+app.check_invariants()
+
+# Exceeding max_data_lines caught via `isinstance(..., SubscriptionUnsubscribed)`
+app.max_data_lines = 1
+try:
+    app.check_invariants()
+    raise AssertionError("expected max_data_lines violation")
+except TransitionError as e:
+    assert "max_data_lines" in str(e)
+app.max_data_lines = 2
+
+# Per-ticker over-protection caught by nested `forall` + filtered `sum` despite TSLA surplus
+app.broker_symbols["NVDA"] = replace(app.broker_symbols["NVDA"], broker_qty=50)
+try:
+    app.check_invariants()
+    raise AssertionError("expected per-ticker over-protection violation")
+except TransitionError as e:
+    assert "broker_qty" in str(e)
+"#,
+    );
+    let ibkr_py_path = tmp.join("ibkr_order_entry.py");
+    fs::write(&ibkr_py_path, ibkr_py).unwrap();
+    let out = Command::new("python3").arg(&ibkr_py_path).output().unwrap();
+    assert!(
+        out.status.success(),
+        "python3 failed on ibkr_order_entry.py:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }

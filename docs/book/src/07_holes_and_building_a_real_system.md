@@ -135,7 +135,31 @@ app.check_invariants()?;
 
 ---
 
-## 4. The Human + LLM Iteration Loop
+## 4. Targeting Python (`--target python`)
+
+Every `.spec` file—including multi-file `std::` specs like `examples/ibkr_order_entry/order_entry.spec`—also compiles directly to zero-dependency **Python 3.11+**:
+
+```bash
+specc build examples/ibkr_order_entry/order_entry.spec --target python -o gen_spec.py --holes holes.py
+specc test --target python examples/ibkr_order_entry/order_entry.spec
+```
+
+Here is how each `spec-lang` construct maps to Python:
+
+| `spec-lang` | Generated Python |
+| :--- | :--- |
+| `enum Position { Flat, Long { ... } }` | `@dataclass(frozen=True, slots=True)` variant classes + `Position = Union[...]` |
+| `on Event` | `class PositionEvent(str, Enum)` |
+| `transition` + `when` + `invariant` | `transition_position(prev, event, next)` using Python `match` (raises `TransitionError`) |
+| `system` + `atomic` | `@dataclass` with `System.new(...)`, `check_invariants()`, and `atomic` methods |
+| `is Variant` / `forall` / `sum` / `count` | `isinstance(...)`, `all(...)`, `sum(...)` generator expressions |
+| `fn` / `effect` / `async effect` | `class Holes(Protocol)` with native `async def` for `async effect` |
+
+*(Unlike Rust's move semantics, Python cannot prevent holding a stale reference to `prev` after calling `transition_*`, though `frozen=True` prevents in-place mutation and `pyright`/`mypy` enforces exhaustive `match`.)*
+
+---
+
+## 5. The Human + LLM Iteration Loop
 
 1. **Edit `.spec` first**—never ask an LLM to "just add a state" in Rust.
 2. Run `specc check`, `specc verify`, and `specc build app.spec -o src/gen_spec.rs --holes src/holes.rs`.

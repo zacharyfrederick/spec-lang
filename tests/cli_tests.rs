@@ -176,4 +176,16 @@ fn cli_verify_catches_traffic_light_counterexample_and_verifies_safe_spec() {
         "expected position.spec to verify cleanly: {}",
         String::from_utf8_lossy(&ok.stderr)
     );
+
+    // `specc test --target python` works end-to-end
+    let py_test = specc()
+        .args(["test", "--target", "python"])
+        .arg(&pos)
+        .output()
+        .unwrap();
+    assert!(
+        py_test.status.success(),
+        "specc test --target python failed: {}",
+        String::from_utf8_lossy(&py_test.stderr)
+    );
 }

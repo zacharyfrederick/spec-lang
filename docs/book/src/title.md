@@ -6,7 +6,7 @@ Welcome to *The `spec-lang` Book*!
 
 `spec-lang` is a small, Rust-like **specification language** and compiler (`specc`) for describing how a software system behaves—its legal states, allowed transitions, rules that must never break, and external I/O boundaries—without drowning in implementation syntax.
 
-It is **not** a general-purpose programming language. You don't write SQL queries, HTTP parsers, math libraries, or UI layouts in `spec-lang`. Instead, `specc` checks your specification and compiles it into **standalone Rust** that enforces your design at compile time and runtime.
+It is **not** a general-purpose programming language. You don't write SQL queries, HTTP parsers, math libraries, or UI layouts in `spec-lang`. Instead, `specc` checks your specification and compiles it into **standalone Rust** (default) or **Python 3.11+** (`--target python`) that enforces your design at compile time and runtime.
 
 ---
 

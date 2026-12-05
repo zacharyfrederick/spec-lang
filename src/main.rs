@@ -5,8 +5,9 @@ use std::process::{self, Command};
 
 use spec_lang::ast::Item;
 use spec_lang::codegen::{generate_holes_scaffold, generate_rust_package};
+use spec_lang::codegen_python::{generate_python_holes_scaffold, generate_python_package};
 use spec_lang::loader::{STD_MODULES, std_module_source};
-use spec_lang::{check_file, compile_file_to_rust, verify_file};
+use spec_lang::{check_file, compile_file_to_python, compile_file_to_rust, verify_file};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -48,11 +49,13 @@ USAGE:
 COMMANDS:
     check <path>...            Validate one or more .spec files or directories
     verify <path>...           Model-check finite systems & print counterexample traces
-    build <file.spec> [OPTS]   Compile a .spec file to standalone Rust
-                                 -o <out.rs>       Write generated Rust to file (default: stdout)
-                                 --holes <file.rs> Scaffold starter `impl Holes` (no overwrite)
-                                 --force           Overwrite existing --holes file
-    test <path>...             Compile .spec file(s) and run `rustc --test`
+    build <file.spec> [OPTS]   Compile a .spec file to Rust or Python
+                                 --target <rust|python>  Codegen target (default: rust)
+                                 -o <out>                Write output to file (default: stdout)
+                                 --holes <file>          Scaffold starter Holes (no overwrite)
+                                 --force                 Overwrite existing --holes file
+    test <path>... [OPTS]      Compile .spec file(s) and run `rustc --test` (or `python3`)
+                                 --target <rust|python>  Target to test (default: rust)
     new <name>                 Scaffold a ready-to-run Cargo crate wired to app.spec
     std [module]               List embedded std:: modules, or print a module's spec
 
@@ -203,11 +206,14 @@ fn cmd_verify(args: &[String]) {
 
 fn cmd_build(args: &[String]) {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("Usage: specc build <file.spec> [-o <output.rs>] [--holes <holes.rs>] [--force]");
+        println!(
+            "Usage: specc build <file.spec> [--target rust|python] [-o <output>] [--holes <holes>] [--force]"
+        );
         return;
     }
 
     let input = PathBuf::from(&args[0]);
+    let mut target = "rust".to_string();
     let mut out_path: Option<PathBuf> = None;
     let mut holes_path: Option<PathBuf> = None;
     let mut force = false;
@@ -215,6 +221,14 @@ fn cmd_build(args: &[String]) {
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--target" | "-t" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected 'rust' or 'python' after '{}'", args[i]);
+                    process::exit(2);
+                }
+                target = args[i + 1].clone();
+                i += 2;
+            }
             "-o" | "--out" => {
                 if i + 1 >= args.len() {
                     eprintln!("error: expected path after '{}'", args[i]);
@@ -242,6 +256,11 @@ fn cmd_build(args: &[String]) {
         }
     }
 
+    if target != "rust" && target != "python" {
+        eprintln!("error: unsupported target '{}' (expected 'rust' or 'python')", target);
+        process::exit(2);
+    }
+
     let pkg = match check_file(&input) {
         Ok(p) => p,
         Err(errs) => {
@@ -252,12 +271,17 @@ fn cmd_build(args: &[String]) {
         }
     };
 
-    let rust_code = generate_rust_package(&pkg);
-    if let Some(path) = &out_path {
-        write_with_parents(path, &rust_code);
-        println!("built: {} -> {}", input.display(), path.display());
+    let generated = if target == "python" {
+        generate_python_package(&pkg)
     } else {
-        print!("{}", rust_code);
+        generate_rust_package(&pkg)
+    };
+
+    if let Some(path) = &out_path {
+        write_with_parents(path, &generated);
+        println!("built ({}): {} -> {}", target, input.display(), path.display());
+    } else {
+        print!("{}", generated);
     }
 
     if let Some(hpath) = &holes_path {
@@ -272,19 +296,41 @@ fn cmd_build(args: &[String]) {
                 .and_then(|p| p.file_stem())
                 .and_then(|s| s.to_str())
                 .unwrap_or("gen_spec");
-            let scaffold = generate_holes_scaffold(&pkg, gen_mod);
+            let scaffold = if target == "python" {
+                generate_python_holes_scaffold(&pkg, gen_mod)
+            } else {
+                generate_holes_scaffold(&pkg, gen_mod)
+            };
             write_with_parents(hpath, &scaffold);
-            println!("scaffolded holes: {}", hpath.display());
+            println!("scaffolded holes ({}): {}", target, hpath.display());
         }
     }
 }
 
 fn cmd_test(args: &[String]) {
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("Usage: specc test <file.spec | dir>...");
+        println!("Usage: specc test [--target rust|python] <file.spec | dir>...");
         return;
     }
-    let files = collect_spec_files(args);
+
+    let mut target = "rust".to_string();
+    let mut path_args = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        if (args[i] == "--target" || args[i] == "-t") && i + 1 < args.len() {
+            target = args[i + 1].clone();
+            i += 2;
+        } else {
+            path_args.push(args[i].clone());
+            i += 1;
+        }
+    }
+    if target != "rust" && target != "python" {
+        eprintln!("error: unsupported target '{}' (expected 'rust' or 'python')", target);
+        process::exit(2);
+    }
+
+    let files = collect_spec_files(&path_args);
     let tmp = env::temp_dir().join(format!("specc_test_{}", process::id()));
     if let Err(e) = fs::create_dir_all(&tmp) {
         eprintln!("error: failed to create temp dir: {}", e);
@@ -293,6 +339,42 @@ fn cmd_test(args: &[String]) {
 
     let mut failed = 0;
     for (idx, input) in files.iter().enumerate() {
+        let stem = input
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("spec");
+
+        if target == "python" {
+            let py_code = match compile_file_to_python(input) {
+                Ok(code) => code,
+                Err(errs) => {
+                    failed += 1;
+                    for e in errs {
+                        eprintln!("error [{}]: {}", input.display(), e);
+                    }
+                    continue;
+                }
+            };
+            let py_path = tmp.join(format!("{}_{}.py", idx, stem));
+            write_with_parents(&py_path, &py_code);
+            let run = Command::new("python3").arg(&py_path).output();
+            match run {
+                Ok(out) if out.status.success() => {
+                    println!("test ok (python): {}", input.display());
+                }
+                Ok(out) => {
+                    failed += 1;
+                    eprintln!("python3 failed for {}:", input.display());
+                    eprintln!("{}", String::from_utf8_lossy(&out.stderr));
+                }
+                Err(e) => {
+                    eprintln!("error: failed to invoke python3: {}", e);
+                    process::exit(1);
+                }
+            }
+            continue;
+        }
+
         let rust_code = match compile_file_to_rust(input) {
             Ok(code) => code,
             Err(errs) => {
@@ -304,10 +386,6 @@ fn cmd_test(args: &[String]) {
             }
         };
 
-        let stem = input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("spec");
         let rs_path = tmp.join(format!("{}_{}.rs", idx, stem));
         let bin_path = tmp.join(format!("{}_{}_bin", idx, stem));
         write_with_parents(&rs_path, &rust_code);
@@ -357,7 +435,7 @@ fn cmd_test(args: &[String]) {
         eprintln!("\ntest failed: {}/{} spec(s) failed", failed, files.len());
         process::exit(1);
     }
-    println!("\nall {} spec(s) compiled and passed", files.len());
+    println!("\nall {} spec(s) compiled and passed ({})", files.len(), target);
 }
 
 fn cmd_new(args: &[String]) {

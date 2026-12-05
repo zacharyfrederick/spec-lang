@@ -1,6 +1,6 @@
 # spec-lang
 
-A compact, Rust-like specification language and zero-dependency v1 compiler (`specc`) for expressing system behavior through **state machines, guards, invariants, composed systems, and typed `implement;` holes**.
+A compact, Rust-like specification language and zero-dependency v1 compiler (`specc`) that compiles **state machines, guards, invariants, composed systems, and typed `implement;` holes** to **Rust** or **Python 3.11+**.
 
 > **Read the Book:** Start with **[The `spec-lang` Book](docs/book/src/SUMMARY.md)** (`mdbook serve docs/book --open`), or browse **[12+ real-world examples](docs/examples.md)**.
 
@@ -29,11 +29,13 @@ specc check examples/
 # Static BFS model-check (prints shortest counterexample trace if an invariant can be broken!)
 specc verify examples/traffic_light.spec
 
-# Compile + run rustc --test in one command
+# Compile + run tests in one command (Rust or Python)
 specc test examples/api_gateway.spec
+specc test --target python examples/ibkr_order_entry/order_entry.spec
 
-# Build generated Rust + scaffold a starter `impl Holes` file (won't overwrite existing holes.rs)
+# Build generated Rust or Python + scaffold starter Holes (won't overwrite existing holes)
 specc build examples/webhook_retrying.spec -o src/gen_spec.rs --holes src/holes.rs
+specc build examples/webhook_retrying.spec --target python -o gen_spec.py --holes holes.py
 
 # Browse embedded std:: modules
 specc std
@@ -160,7 +162,9 @@ See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world
 │   ├── parser.rs                # Recursive-descent parser
 │   ├── loader.rs                # Embedded std + local `use` module loader
 │   ├── check.rs                 # State-graph & cross-module validator
-│   └── codegen.rs               # Rust + modules + guards + systems + Holes codegen
+│   ├── verify.rs                # Static BFS model checker (`specc verify`)
+│   ├── codegen.rs               # Rust codegen (`--target rust`)
+│   └── codegen_python.rs        # Python 3.11+ codegen (`--target python`)
 └── tests/
     ├── cli_tests.rs             # CLI tests (check, build --holes, test, new, std)
     ├── compiler_tests.rs        # Graph validation, golden diff, and rustc e2e tests

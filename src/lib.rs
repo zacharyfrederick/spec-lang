@@ -1,6 +1,7 @@
 pub mod ast;
 pub mod check;
 pub mod codegen;
+pub mod codegen_python;
 pub mod lexer;
 pub mod loader;
 pub mod parser;
@@ -36,6 +37,16 @@ pub fn compile_to_rust(src: &str) -> Result<String, Vec<String>> {
 pub fn compile_file_to_rust(path: &Path) -> Result<String, Vec<String>> {
     let pkg = check_file(path)?;
     Ok(codegen::generate_rust_package(&pkg))
+}
+
+pub fn compile_to_python(src: &str) -> Result<String, Vec<String>> {
+    let pkg = check_source(src)?;
+    Ok(codegen_python::generate_python_package(&pkg))
+}
+
+pub fn compile_file_to_python(path: &Path) -> Result<String, Vec<String>> {
+    let pkg = check_file(path)?;
+    Ok(codegen_python::generate_python_package(&pkg))
 }
 
 pub fn verify_source(src: &str) -> Result<VerifyReport, Vec<String>> {
