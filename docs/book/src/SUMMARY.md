@@ -1,6 +1,6 @@
 # Summary
 
-[The `spec-lang` Book](title.md)
+[Introduction](title.md)
 
 # Getting Started
 
