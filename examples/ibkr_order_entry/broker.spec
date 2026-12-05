@@ -2,7 +2,7 @@
 // API concurrency bulkhead, and error circuit breaker.
 
 use std::net::{Connection, StreamCursor};
-use std::resilience::{Bulkhead, CircuitBreaker};
+use std::resilience::{Bulkhead, CircuitBreaker, TokenBucket};
 
 enum IbkrLink {
     Down
@@ -27,6 +27,7 @@ system BrokerSession {
     socket: Connection = Disconnected,
     link: IbkrLink = Down,
     event_stream: StreamCursor = Idle,
+    api_rate: TokenBucket,
     api_bulkhead: Bulkhead,
     api_breaker: CircuitBreaker,
 }

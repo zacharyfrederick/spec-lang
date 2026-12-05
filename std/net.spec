@@ -43,8 +43,39 @@ enum StreamCursor {
     Closed -> !,
 }
 
+enum Subscription {
+    Unsubscribed
+        -> Subscribing on Subscribe,
+
+    Subscribing { watchers: u64 }
+        -> Live on FirstTick
+        -> Unsubscribed on Unsubscribe when watchers == 0
+        -> Failed on SubscribeErr,
+
+    Live { watchers: u64, last_seq: u64 }
+        -> Live on Tick
+        -> Stale on FeedStale
+        -> Subscribing on Resubscribe
+        -> Unsubscribed on Unsubscribe when watchers == 0,
+
+    Stale { watchers: u64, last_seq: u64 }
+        -> Live on Tick
+        -> Subscribing on Resubscribe
+        -> Unsubscribed on Unsubscribe when watchers == 0,
+
+    Failed { reason: String }
+        -> Subscribing on Retry
+        -> Unsubscribed on Unsubscribe,
+}
+
 invariant StreamCursor {
     Live -> Live {
         next.seq > prev.seq;
+    }
+}
+
+invariant Subscription {
+    Live -> Live {
+        next.last_seq > prev.last_seq;
     }
 }

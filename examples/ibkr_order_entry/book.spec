@@ -3,6 +3,8 @@
 // - Multiple independent campaigns on the same ticker (keyed by campaign_id)
 // - Unified stop + exit states (no separate lock sets or nullable PendingStopMutation)
 
+use std::flow::Approval;
+use std::net::Subscription;
 use std::sync::{Idempotency, VersionedCache};
 
 type Quote {
@@ -129,7 +131,10 @@ enum ReconcileState {
 type BrokerSymbol {
     symbol: String,
     broker_qty: u64,
+    subscribed: bool,
+    subscription: Subscription,
     quote: VersionedCache<Quote>,
+    position_cache: VersionedCache<u64>,
 }
 
 type CampaignBook {
@@ -140,6 +145,7 @@ type CampaignBook {
     open_exit_qty: u64,
     position: CampaignPosition,
     reconcile: ReconcileState,
+    override_approval: Approval<String>,
     entry_dedup: Idempotency<String>,
 }
 

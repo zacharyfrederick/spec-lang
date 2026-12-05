@@ -428,6 +428,7 @@ fn format_expr_tokens(parts: &[String]) -> String {
                 || tok == "."
                 || prev == "("
                 || tok == ")"
+                || (tok == "(" && prev.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
                 || prev == "!"
                 || tok == ",";
             if !no_space {

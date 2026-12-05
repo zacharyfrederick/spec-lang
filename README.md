@@ -56,7 +56,7 @@ specc std resilience
 - **`std::resilience`** — `Retrying<Req, Res>`, `CircuitBreaker`, `TokenBucket`, `Bulkhead`
 - **`std::sync`** — `Lease` (monotonic fencing tokens), `Idempotency<Res>`, `Outbox<Msg>`, `VersionedCache<T>`, `TwoPhaseCommit`
 - **`std::flow`** — `Approval<Action>`, `SagaStep<Out>`, `Job<In, Out>`
-- **`std::net`** — `Connection`, `StreamCursor` (strictly monotonic sequence numbers)
+- **`std::net`** — `Connection`, `StreamCursor` (strictly monotonic sequence numbers), `Subscription` (watcher-guarded streaming)
 - **`std::ops`** — `GracefulShutdown` (drains to `in_flight == 0`), `FeatureFlag`
 
 ```rust

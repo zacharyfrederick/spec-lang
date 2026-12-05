@@ -745,6 +745,18 @@ mod std_net_tests {
             .transition(StreamCursorEvent::Message, StreamCursor::Live { seq: 11 })
             .expect("monotonic seq allowed");
         assert_eq!(next, StreamCursor::Live { seq: 11 });
+
+        // Subscription refuses Unsubscribe while watchers > 0
+        let sub = Subscription::Live { watchers: 1, last_seq: 5 };
+        assert_eq!(
+            sub.clone().transition(SubscriptionEvent::Unsubscribe, Subscription::Unsubscribed),
+            Err(TransitionError::GuardFailed("watchers == 0"))
+        );
+        let sub0 = Subscription::Live { watchers: 0, last_seq: 5 };
+        assert_eq!(
+            sub0.transition(SubscriptionEvent::Unsubscribe, Subscription::Unsubscribed),
+            Ok(Subscription::Unsubscribed)
+        );
     }
 }
 "#,
@@ -1041,13 +1053,17 @@ fn multi_file_ibkr_order_entry_compiles_and_passes_e2e_tests() {
 #[cfg(test)]
 mod ibkr_order_entry_e2e {
     use super::*;
-    use mod_book::VersionedCache;
-    use mod_broker::{Bulkhead, CircuitBreaker, Connection, ConnectionEvent, StreamCursor, StreamCursorEvent};
+    use mod_book::{Approval, Subscription, VersionedCache};
+    use mod_broker::{
+        Bulkhead, CircuitBreaker, Connection, ConnectionEvent, StreamCursor, StreamCursorEvent,
+        TokenBucket,
+    };
 
     #[test]
     fn enforces_spec_first_broker_position_and_book_invariants() {
-        // 1. BrokerSession: TWS socket + 1100/1101/1102 + StreamCursor + Bulkhead
+        // 1. BrokerSession: TWS socket + 1100/1101/1102 + StreamCursor + TokenBucket + Bulkhead
         let mut broker = BrokerSession::new(
+            TokenBucket::Ready { tokens: 50, capacity: 50 },
             Bulkhead::Available { in_flight: 0, limit: 8 },
             CircuitBreaker::Closed { failures: 0 },
         )
@@ -1267,7 +1283,10 @@ mod ibkr_order_entry_e2e {
             BrokerSymbol {
                 symbol: "NVDA".to_string(),
                 broker_qty: 100,
+                subscribed: true,
+                subscription: Subscription::Live { watchers: 2, last_seq: 1 },
                 quote: VersionedCache::Empty,
+                position_cache: VersionedCache::Empty,
             },
         );
         broker_symbols.insert(
@@ -1275,7 +1294,10 @@ mod ibkr_order_entry_e2e {
             BrokerSymbol {
                 symbol: "TSLA".to_string(),
                 broker_qty: 50,
+                subscribed: true,
+                subscription: Subscription::Live { watchers: 1, last_seq: 1 },
                 quote: VersionedCache::Empty,
+                position_cache: VersionedCache::Empty,
             },
         );
 
@@ -1290,6 +1312,7 @@ mod ibkr_order_entry_e2e {
                 open_exit_qty: 20,
                 position: long_exiting,
                 reconcile: ReconcileState::Synced,
+                override_approval: Approval::Pending { action: "none".to_string() },
                 entry_dedup: Idempotency::New,
             },
         );
@@ -1303,6 +1326,7 @@ mod ibkr_order_entry_e2e {
                 open_exit_qty: 0,
                 position: nvda_add,
                 reconcile: ReconcileState::Synced,
+                override_approval: Approval::Pending { action: "none".to_string() },
                 entry_dedup: Idempotency::New,
             },
         );
@@ -1316,11 +1340,14 @@ mod ibkr_order_entry_e2e {
                 open_exit_qty: 0,
                 position: short_pos,
                 reconcile: ReconcileState::Synced,
+                override_approval: Approval::Pending { action: "none".to_string() },
                 entry_dedup: Idempotency::New,
             },
         );
 
         let mut app = OrderEntryApp::new(
+            FeatureFlag::Enabled,
+            2,
             broker,
             broker_symbols,
             campaigns,
@@ -1329,6 +1356,16 @@ mod ibkr_order_entry_e2e {
         )
         .expect("multi-campaign Long+Short book passes all Map invariants");
         assert_eq!(app.check_invariants(), Ok(()));
+
+        // Exceeding max_data_lines is caught by `count(b in broker_symbols where b.subscribed) <= max_data_lines`
+        app.max_data_lines = 1;
+        assert_eq!(
+            app.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "count(b in broker_symbols where b.subscribed) <= max_data_lines"
+            ))
+        );
+        app.max_data_lines = 2;
 
         // Over-protecting one NVDA campaign is immediately caught by the compiled `forall` invariant
         app.campaigns.get_mut("nvda-swing-1").unwrap().live_stop_qty = 60;
