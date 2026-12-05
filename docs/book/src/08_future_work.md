@@ -1,21 +1,49 @@
 # Chapter 8: Future Work & Horizons
 
-Everything in Chapters 1–7 is implemented and tested in `specc` today. This chapter outlines the natural next directions for `spec-lang`—all following the same core principle: **keep the human-reviewed spec small and formal, and box complex implementation details behind verified boundaries**.
+Everything in Chapters 1–7 is implemented and tested in `specc` today. This chapter outlines the natural next directions for `spec-lang`—all following the same design principles: **keep the human-reviewed spec small and formal, prefer plain keywords and dedicated blocks over `@decorator` soup, and box complex implementation details behind verified boundaries**.
 
 > **Note:** The syntax in this chapter is exploratory design for future versions, not yet implemented in v1 `specc`.
 
 ---
 
-## 1. Per-Key Serialization & Orchestration (`serialized`, `rule`, `after`)
+## 1. Distributed Systems Verification (`durable`, `verify`, `eventually`)
 
-- **`serialized` boundaries:** Declare per-key actor/queue serialization on a `Map` (for example, serializing all transitions per `symbol` or `campaign_id` while letting different keys run concurrently). This informs both the generated Rust driver and `specc verify`.
+Multi-node protocols fail in rare interleavings—dropped/duplicated packets, GC pauses, node crashes, and split-brain partitions—that unit tests almost never catch. Four small additions let `specc verify` prove cluster-wide safety and progress:
+
+- **Crash-recovery durability (`durable` vs. `volatile`):** Mark fields that survive node crashes vs. in-memory fields wiped on restart—catching classic bugs like forgetting to fsync a Raft term or fencing token before replying.
+- **Fault-model blocks (`verify`):** Keep fault injection and cluster bounds out of the domain `system` in a dedicated `verify` block (with symmetry reduction across identical nodes).
+- **Liveness properties (`eventually`):** A peer block to `invariant`—checking not just that bad states never happen (safety), but that good states are eventually reached under fair delivery (progress).
+
+```rust
+system RaftNode {
+    durable term: u64,
+    durable voted_for: Option<NodeId>,
+    volatile commit_index: u64,
+}
+
+verify Cluster {
+    nodes: 3;
+    network: drop | duplicate | reorder | partition;
+    crashes: enabled;
+}
+
+eventually Cluster {
+    forall req in requests { req is Committed || req is Aborted };
+}
+```
+
+---
+
+## 2. Per-Key Serialization & Orchestration (`serialized`, `rule`, `after`)
+
+- **`serialized` boundaries:** Declare per-key actor/queue serialization on a `Map` (for example, serializing all transitions per `symbol` or `campaign_id` while letting different keys run concurrently). This informs both the generated driver and `specc verify`.
 - **Cross-machine `rule`s & durable timers (`after 30s`):** Express reactive coordination between machines (`kill_switch enters Tripped => cancel_working_orders;`) and durable deadlines backed by an async runtime.
 
 ---
 
-## 2. Persistence, Migrations & Deterministic Replay (`@persist`)
+## 3. Persistence, Migrations & Deterministic Replay
 
-Because every state change flows through generated `.transition(...)` and `atomic` methods, `specc` can generate operational plumbing automatically:
+Because every state change flows through generated `.transition(...)` and `atomic` methods, `specc` can generate operational plumbing automatically for `durable` fields:
 
 - **Durable snapshots:** Persist state machines directly to SQLite or PostgreSQL.
 - **Event-log replay:** Record every `(prev_state, event, next_state)` tuple so any production bug can be replayed deterministically offline.
@@ -23,27 +51,33 @@ Because every state change flows through generated `.transition(...)` and `atomi
 
 ---
 
-## 3. Multi-Tier Topology (`@server`, `@client`, `@replicate`)
+## 4. Multi-Tier Topology (`topology` Blocks)
 
-For full-stack applications, execution location and authority can be first-class annotations:
+For full-stack applications, execution location and authority can be declared in a dedicated `topology` block rather than piling `@server`/`@client` decorators onto domain types:
 
-- `@server @persist` — authoritative backend state.
-- `@replicate(client, readonly)` — server-owned state synced to clients (making direct client mutation a compile error).
-- Exhaustive `@client view` projections — adding a new state to a backend `enum` immediately flags every frontend view that doesn't handle it.
+```rust
+topology TradingApp {
+    server:   positions, broker;
+    client:   selected_ticker, preferences;
+    readonly: quotes -> client; // clients can never mutate authoritative server state
+}
+```
+
+Combined with exhaustive frontend `view` matches, adding a new state to a backend `enum` immediately flags every client view that doesn't handle it.
 
 ---
 
-## 4. Automated Hole Synthesis (`specc fill`)
+## 5. Automated Hole Synthesis (`specc fill`)
 
-The self-hosting compiler spec in [`docs/compiler.spec`](../../compiler.spec) describes a bounded LLM synthesis loop (`HoleJob`) for filling `todo!()` methods in `src/holes.rs`:
+The self-hosting compiler spec in [`docs/compiler.spec`](../../compiler.spec) describes a bounded LLM synthesis loop (`HoleJob`) for filling `todo!()` methods in `src/holes.rs` or `holes.py`:
 
 1. Extract the hole's signature, allowed I/O (`fn` vs. `effect` vs. `async effect`), and relevant IR slice.
-2. Generate a candidate body inside `src/holes.rs` (physically unable to touch `src/gen_spec.rs`).
-3. Run `cargo test`; feed compiler or invariant errors back up to `MAX_ATTEMPTS`, then escalate to `NeedsHuman` if unresolved.
+2. Generate a candidate body inside the holes file (physically unable to touch generated code).
+3. Run the test suite; feed compiler or invariant errors back up to `MAX_ATTEMPTS`, then escalate to `NeedsHuman` if unresolved.
 
 ---
 
-## 5. Vectorized & GPU Kernels (`kernel` Differential Oracles)
+## 6. Vectorized & GPU Kernels (`kernel` Differential Oracles)
 
 State machines handle **control flow**; a small declarative `kernel` subset applies the exact same paradigm to **data-parallel inner loops** (CPU SIMD, CUDA, Triton, or Metal/WGSL).
 
@@ -65,7 +99,7 @@ kernel matmul<M, K, N>(
 
 ---
 
-## 6. Spec-First ML & Custom Layers
+## 7. Spec-First ML & Custom Layers
 
 Combining `enum` lifecycles with `kernel` differential oracles yields a clean specification layer that compiles *down* to PyTorch, Triton, or Rust (`burn`/`candle`)—keeping the existing GPU/autograd ecosystem while eliminating the most common ML bugs:
 

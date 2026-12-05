@@ -53,6 +53,6 @@ Rather than writing prose prompts and auditing sprawling imperative diffs, a dev
 
 ## Roadmap
 
-- **v1 (implemented here):** Zero-dependency Rust transpiler (`specc`) with 8 fully compiled primitives: `type`, `enum`, `->` / `-> !`, `on`, `when` guards, `system` structs, state/transition/system `invariant`s, and `fn`/`effect` `implement;` holes (`pub trait Holes`).
-- **v2:** `stateright` BFS model-checking codegen for finite invariants (catching bugs like uncoordinated `Intersection` timers statically), `after <dur>` timer runtime integration, cross-machine `rule` dispatch, and a `specc fill` CLI loop for synthesizing `todo!()` holes.
-- **v3:** `@persist` SQLite/Postgres state snapshotting, audit event logs, deterministic replay harnesses, and `@server` / `@client` / `@remote` / `@replicate` transport & WASM bindings.
+- **v1 (implemented here):** Zero-dependency Rust & Python 3.11+ transpiler (`specc`) with `use` modules + 5 embedded `std::` libraries, `type`, `enum`, `->` / `-> !`, `* ->` wildcards, `on`, `when` guards, `system` + `atomic` transitions, state/transition/`system` `invariant`s (`is Variant`, `forall`, filtered `sum`, `count`), `specc verify` static BFS model checking, and `fn`/`effect`/`async effect` `implement;` holes.
+- **v2:** Distributed systems verification (`durable`/`volatile` crash recovery, `verify` fault-model blocks with symmetry reduction, `eventually` liveness properties), `serialized` per-key boundaries, `after <dur>` durable timers, cross-machine `rule` dispatch, and `specc fill` hole synthesis.
+- **v3:** Durable state snapshotting + deterministic event-log replay, `topology` blocks for multi-tier client/server authority, and `kernel` differential oracles for SIMD/CUDA/Triton & spec-first ML ops.
