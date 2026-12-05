@@ -17,6 +17,7 @@
 
 - [Modules and the Standard Library (`std`)](06_modules_and_std.md)
 - [Capstone: Holes, `async effect`, and a Real Multi-File System](07_holes_and_building_a_real_system.md)
+- [Future Work & Horizons](08_future_work.md)
 
 ---
 

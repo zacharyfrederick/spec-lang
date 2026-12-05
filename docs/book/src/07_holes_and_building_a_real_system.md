@@ -146,4 +146,4 @@ The spec stays small enough to hold in your head; `specc` and `rustc` guarantee 
 
 ---
 
-[← Back to Summary](SUMMARY.md) · [Appendix: The Math & Type Theory →](appendix_math.md)
+Next: [Chapter 8: Future Work & Horizons →](08_future_work.md)
