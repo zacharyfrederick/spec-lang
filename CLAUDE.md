@@ -6,6 +6,7 @@
 
 ## Documentation, Book & Examples Policy
 - **Docs & Book required for every feature:** Any new language feature, `std::` addition, codegen target, or CLI change **must** be documented in `README.md` (when user-facing) and **The `spec-lang` Book** (`docs/book/src/`). Run `mdbook build docs/book` to verify the book builds cleanly.
+- **Keep `docs/compiler.spec` in sync:** Whenever language features, docs, or the Book are updated, update the self-hosting compiler spec (`docs/compiler.spec`) to stay accurate and verify it passes `specc check docs/compiler.spec`.
 - **Examples for important features:** Any important or core feature **must** be exercised in a real runnable example under `examples/` (and listed in `docs/examples.md`) with an end-to-end test in `tests/compiler_tests.rs` or `tests/cli_tests.rs`.
 - **Skip examples for obscure edge cases:** Truly obscure or niche features (analogous to esoteric modern C++ corner cases) do **not** need to be forced into the main examples—cover them with focused unit/integration tests instead so the examples stay clean and readable.
 - **No forward references in the Book:** Never introduce syntax or keywords in `docs/book/src/` without explaining them first, and keep every book snippet self-contained.

@@ -1,17 +1,26 @@
-// Self-hosting specification of the spec-lang compiler and LLM hole-filling pipeline.
+// Self-hosting specification of the spec-lang compiler (`specc`) and LLM hole-filling pipeline.
+
+use std::flow::Approval;
+use std::resilience::Bulkhead;
 
 type Ir {
+    modules: Map<Name, ModuleDef>,
     machines: Map<Name, MachineDef>,
     systems: Map<Name, SystemDef>,
-    effects: Map<Name, EffectSig>,
     holes: Map<HoleId, HoleSpec>,
 }
 
 type HoleSpec {
     id: HoleId,
+    is_async: bool,
     signature: FnSig,
     allowed_io: Set<EffectSig>,
     invariants: Vec<InvariantId>,
+}
+
+enum Target {
+    Rust -> Python on SwitchToPython,
+    Python -> Rust on SwitchToRust,
 }
 
 enum HoleJob {
@@ -39,16 +48,16 @@ enum Build {
         -> Parsing on Compile,
 
     Parsing { source: SourceTree }
-        -> Checking on ParseOk
-        -> Failed on ParseErr,
+        -> LoadingModules on ParseOk,
 
-    Checking { ast: Ast }
-        -> Verifying on CheckOk
-        -> Failed on CheckErr,
+    LoadingModules { ast: Ast }
+        -> Checking on ModulesResolved,
+
+    Checking { pkg: LoadedPackage }
+        -> Verifying on CheckOk,
 
     Verifying { ir: Ir }
-        -> Scaffolding on VerifyOk
-        -> Failed on InvariantViolated,
+        -> Scaffolding on VerifyOk,
 
     Scaffolding { ir: Ir, proofs: ProofReport }
         -> FillingHoles on ScaffoldOk,
@@ -58,8 +67,7 @@ enum Build {
         -> BlockedOnHuman on HoleNeedsHuman,
 
     FinalTesting { ir: Ir, scaffold: Scaffold }
-        -> Built on SuitePassed
-        -> Failed on SuiteFailed,
+        -> Built on SuitePassed,
 
     BlockedOnHuman { ir: Ir }
         -> FillingHoles on HumanResolved,
@@ -67,21 +75,40 @@ enum Build {
     Built { artifact: ReleaseBundle, ir: Ir }
         -> Idle on Reset,
 
-    Failed
+    Failed { reason: String }
         -> Idle on Reset,
+
+    // Any active stage can fail cleanly into Failed
+    * -> Failed on StageError,
 }
 
 system SpecCompiler {
+    target: Target = Rust,
+    max_parallel_holes: usize,
     build: Build = Idle,
+    synth_bulkhead: Bulkhead,
+    human_override: Approval<HoleId>,
     holes: Map<HoleId, HoleJob>,
 }
 
+invariant SpecCompiler {
+    // Nothing ships unless every hole is Verified
+    !(build is Built) || forall h in holes { h is Verified };
+
+    // Respect concurrency cap on simultaneous LLM synthesis jobs
+    count(h in holes where h is Synthesizing) <= max_parallel_holes;
+}
+
+// Pure compiler stages
 fn parse(source: SourceTree) -> Result<Ast, Vec<Diagnostic>> implement;
-fn check_semantics(ast: Ast) -> Result<Ir, Vec<Diagnostic>> implement;
+fn load_modules(ast: Ast) -> Result<LoadedPackage, Vec<Diagnostic>> implement;
+fn check_semantics(pkg: LoadedPackage) -> Result<Ir, Vec<Diagnostic>> implement;
 fn model_check(ir: Ir) -> Result<ProofReport, Trace> implement;
 fn codegen_rust(ir: Ir) -> Scaffold implement;
+fn codegen_python(ir: Ir) -> Scaffold implement;
 fn slice_ir(ir: Ir, id: HoleId) -> IrSlice implement;
 
-effect llm_synthesize(spec: HoleSpec, ctx: IrSlice, feedback: Option<Diagnostic>) -> Result<Code, Error> implement;
-effect verify_hole(scaffold: Scaffold, spec: HoleSpec, code: Code) -> Result<(), Diagnostic> implement;
-effect run_full_suite(scaffold: Scaffold, holes: Map<HoleId, HoleJob>) -> Result<ReleaseBundle, Vec<Diagnostic>> implement;
+// Non-blocking external synthesis & verification stages
+async effect llm_synthesize(spec: HoleSpec, ctx: IrSlice, feedback: Option<Diagnostic>) -> Result<Code, Error> implement;
+async effect verify_hole(scaffold: Scaffold, spec: HoleSpec, code: Code) -> Result<(), Diagnostic> implement;
+async effect run_full_suite(scaffold: Scaffold, holes: Map<HoleId, HoleJob>) -> Result<ReleaseBundle, Vec<Diagnostic>> implement;
