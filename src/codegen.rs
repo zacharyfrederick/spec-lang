@@ -39,6 +39,34 @@ pub fn generate_rust_package(pkg: &LoadedPackage) -> String {
         if uses_type(dep, "Set") {
             writeln!(out, "    use std::collections::BTreeSet;").unwrap();
         }
+        // Re-export transitive `use` imports inside this submodule
+        for item in &dep.items {
+            if let Item::Use(u) = item {
+                let dep_key = canonical_module_key(&u.module_path);
+                let dep_ident = rust_mod_ident(&dep_key);
+                let target_mod = pkg.modules.get(&dep_key);
+                let mut reexports = Vec::new();
+                for name in &u.items {
+                    reexports.push(name.clone());
+                    if let Some(d) = target_mod {
+                        let is_enum = d
+                            .items
+                            .iter()
+                            .any(|it| matches!(it, Item::Enum(e) if &e.name == name));
+                        if is_enum {
+                            reexports.push(format!("{}Event", name));
+                        }
+                    }
+                }
+                writeln!(
+                    out,
+                    "    pub use super::{}::{{{}}};",
+                    dep_ident,
+                    reexports.join(", ")
+                )
+                .unwrap();
+            }
+        }
         writeln!(out).unwrap();
 
         let mut mod_body = String::new();

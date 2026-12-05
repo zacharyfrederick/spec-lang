@@ -31,6 +31,20 @@ cargo run -- build examples/ci_deployment.spec -o /tmp/ci_deployment.rs
 rustc --edition=2024 --test /tmp/ci_deployment.rs -o /tmp/ci_deployment_test && /tmp/ci_deployment_test
 ```
 
+## Multi-File Program: Live Trading Desk
+
+[`examples/trading_desk/`](../examples/trading_desk/) demonstrates a multi-file architecture composing local `.spec` modules with all 5 embedded `std::` modules:
+
+- [`feed.spec`](../examples/trading_desk/feed.spec) — `std::net::{Connection, StreamCursor}` + `std::sync::VersionedCache<Quote>`
+- [`risk.spec`](../examples/trading_desk/risk.spec) — `std::resilience::{TokenBucket, CircuitBreaker}` + `std::flow::Approval`
+- [`execution.spec`](../examples/trading_desk/execution.spec) — `std::resilience::Retrying` + `std::sync::{Idempotency, TwoPhaseCommit}` + `Position`
+- [`desk.spec`](../examples/trading_desk/desk.spec) — top-level `TradingDesk` composing all three modules with `std::ops::{GracefulShutdown, FeatureFlag}`
+
+```bash
+specc check examples/trading_desk/desk.spec
+specc test examples/trading_desk/desk.spec
+```
+
 ## Self-Hosting Compiler Spec
 
 See [`docs/compiler.spec`](compiler.spec) for the specification of `spec-lang`'s own compiler and LLM hole-filling pipeline (`HoleJob` + `Build` composed in `SpecCompiler`).

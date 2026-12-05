@@ -891,3 +891,140 @@ system App {
         .expect("failed to invoke rustc");
     assert!(status.success(), "rustc failed on local-import generated app");
 }
+
+#[test]
+fn multi_file_trading_desk_compiles_and_passes_e2e_behavior_tests() {
+    let desk_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/trading_desk/desk.spec");
+    let mut rust_code = compile_file_to_rust(&desk_path)
+        .unwrap_or_else(|errs| panic!("trading_desk/desk.spec failed:\n{}", errs.join("\n")));
+
+    rust_code.push_str(
+        r#"
+#[cfg(test)]
+mod trading_desk_e2e {
+    use super::*;
+    use mod_execution::{PositionEvent, TwoPhaseCommit, TwoPhaseCommitEvent};
+    use mod_feed::{Connection, ConnectionEvent, StreamCursor, StreamCursorEvent};
+    use mod_risk::{Approval, CircuitBreaker, TokenBucket};
+
+    #[test]
+    fn full_desk_lifecycle_enforces_invariants_across_all_modules() {
+        // 1. Feed invariant: cannot sync while Disconnected
+        let mut feed = MarketFeed::new().expect("initial feed valid");
+        feed.cursor = feed
+            .cursor
+            .transition(StreamCursorEvent::StartSync, StreamCursor::Syncing)
+            .unwrap();
+        assert_eq!(
+            feed.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "!(conn == Disconnected && cursor == Syncing)"
+            ))
+        );
+        // Connecting fixes the invariant
+        feed.conn = feed
+            .conn
+            .transition(ConnectionEvent::Connect, Connection::Connecting { attempt: 1 })
+            .unwrap()
+            .transition(
+                ConnectionEvent::ConnectedOk,
+                Connection::Connected { session_id: "sess-1".to_string() },
+            )
+            .unwrap();
+        assert_eq!(feed.check_invariants(), Ok(()));
+
+        // 2. Risk engine using std::resilience + std::flow
+        let risk = RiskEngine::new(
+            RiskLimits {
+                max_position_qty: 100,
+                max_order_notional: 50_000.0,
+            },
+            TokenBucket::Ready { tokens: 10, capacity: 10 },
+            CircuitBreaker::Closed { failures: 0 },
+            Approval::Pending { action: "override".to_string() },
+        )
+        .expect("risk engine valid");
+        assert_eq!(risk.state, RiskState::Normal);
+
+        // 3. OrderTicket invariant: cannot commit settlement while still Flat
+        let mut ticket = OrderTicket::new("idem-001".to_string()).expect("initial ticket valid");
+        ticket.settlement = ticket
+            .settlement
+            .transition(TwoPhaseCommitEvent::Prepare, TwoPhaseCommit::Prepared)
+            .unwrap()
+            .transition(TwoPhaseCommitEvent::Commit, TwoPhaseCommit::Committed)
+            .unwrap();
+        assert_eq!(
+            ticket.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "!(settlement == Committed && position == Flat)"
+            ))
+        );
+        ticket.position = ticket
+            .position
+            .transition(
+                PositionEvent::Buy,
+                Position::Long { entry: 150.0, quantity: 20, stop: 145.0 },
+            )
+            .unwrap();
+        assert_eq!(ticket.check_invariants(), Ok(()));
+
+        // 4. Assemble full TradingDesk with std::ops::GracefulShutdown + FeatureFlag
+        let mut desk = TradingDesk::new(
+            FeatureFlag::Draft { key: "live_routing".to_string() },
+            feed,
+            risk,
+            ticket,
+        )
+        .expect("desk valid");
+
+        // GracefulShutdown drains to 0 before stopping
+        desk.lifecycle = desk
+            .lifecycle
+            .transition(GracefulShutdownEvent::StartupOk, GracefulShutdown::Ready)
+            .unwrap()
+            .transition(
+                GracefulShutdownEvent::ShutdownSignal,
+                GracefulShutdown::Draining { in_flight: 1 },
+            )
+            .unwrap();
+        assert_eq!(
+            desk.lifecycle.clone().transition(GracefulShutdownEvent::Complete, GracefulShutdown::Stopped),
+            Err(TransitionError::GuardFailed("in_flight == 0"))
+        );
+        desk.lifecycle = desk
+            .lifecycle
+            .transition(
+                GracefulShutdownEvent::RequestFinished,
+                GracefulShutdown::Draining { in_flight: 0 },
+            )
+            .unwrap()
+            .transition(GracefulShutdownEvent::Complete, GracefulShutdown::Stopped)
+            .unwrap();
+        assert!(desk.lifecycle.is_terminal());
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("spec_lang_trading_desk");
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("desk.rs");
+    let bin_path = tmp.join("desk_test");
+    fs::write(&rs_path, rust_code).unwrap();
+
+    let status = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--test")
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .status()
+        .expect("failed to invoke rustc");
+    assert!(status.success(), "rustc failed on multi-file trading_desk");
+
+    let run = Command::new(&bin_path)
+        .status()
+        .expect("failed to run trading_desk test binary");
+    assert!(run.success(), "trading_desk e2e behavioral tests failed");
+}
