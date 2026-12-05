@@ -50,8 +50,8 @@ specc test examples/trading_desk/desk.spec
 [`examples/ibkr_order_entry/`](../examples/ibkr_order_entry/) is a clean, spec-first IBKR order entry architecture across three files using `std::net`, `std::ops`, `std::resilience`, and `std::sync`:
 
 - [`broker.spec`](../examples/ibkr_order_entry/broker.spec) — TWS socket (`std::net::Connection`), upstream `IbkrLink` (`Tws1100`/`1101`/`1102`), `StreamCursor`, `Bulkhead`, and `CircuitBreaker`
-- [`book.spec`](../examples/ibkr_order_entry/book.spec) — unified `SymbolPosition` (eliminates separate lock sets, illegal `Campaign × StopState` states, and nullable `PendingStopMutation`), `ReconcileState`, and `SymbolBook` with `VersionedCache<Quote>` + `Idempotency`
-- [`order_entry.spec`](../examples/ibkr_order_entry/order_entry.spec) — `OrderEntryApp` with `GracefulShutdown`, `Outbox`, `Retrying`, and `forall`/`sum`/`count` `Map` invariants directly over live `books` (`b.live_stop_qty + b.open_exit_qty <= b.broker_qty`)
+- [`book.spec`](../examples/ibkr_order_entry/book.spec) — explicit Long and Short `CampaignPosition` lifecycles, `ReconcileState`, `BrokerSymbol` (`VersionedCache<Quote>`), and `CampaignBook` keyed by `campaign_id` (multiple campaigns per ticker)
+- [`order_entry.spec`](../examples/ibkr_order_entry/order_entry.spec) — `OrderEntryApp` with `GracefulShutdown`, `Outbox`, `Retrying`, and `forall`/`sum`/`count` `Map` invariants across `campaigns` and `broker_symbols`
 
 ```bash
 specc check examples/ibkr_order_entry/order_entry.spec

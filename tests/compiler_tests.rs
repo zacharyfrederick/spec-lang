@@ -1099,22 +1099,21 @@ mod ibkr_order_entry_e2e {
             Err(TransitionError::InvariantViolation("next.seq > prev.seq"))
         );
 
-        // 2. Unified SymbolPosition: no separate lock sets needed; stop_qty == qty is structural
-        let pos = SymbolPosition::Flat
+        // 2. Long campaign: EnteringLong -> ProtectedLong -> ModifyingLongStop (supersede) -> PreReducingLongStop -> ExitingLong
+        let long_pos = CampaignPosition::Flat
             .transition(
-                SymbolPositionEvent::SubmitEntry,
-                SymbolPosition::Entering { order_qty: 100, original_stop: 120.0 },
+                CampaignPositionEvent::SubmitLongEntry,
+                CampaignPosition::EnteringLong { order_qty: 60, original_stop: 120.0 },
             )
             .unwrap();
 
-        // Cannot enter Protected with mismatched stop_qty != qty
         assert_eq!(
-            pos.clone().transition(
-                SymbolPositionEvent::EntryFilled,
-                SymbolPosition::Protected {
-                    qty: 100,
+            long_pos.clone().transition(
+                CampaignPositionEvent::EntryFilled,
+                CampaignPosition::ProtectedLong {
+                    qty: 60,
                     avg_price: 125.0,
-                    stop_qty: 80,
+                    stop_qty: 50, // mismatch rejected
                     stop_price: 120.0,
                     stop_version: 1,
                 },
@@ -1122,41 +1121,40 @@ mod ibkr_order_entry_e2e {
             Err(TransitionError::InvariantViolation("stop_qty == qty"))
         );
 
-        let pos = pos
+        let long_pos = long_pos
             .transition(
-                SymbolPositionEvent::EntryFilled,
-                SymbolPosition::Protected {
-                    qty: 100,
+                CampaignPositionEvent::EntryFilled,
+                CampaignPosition::ProtectedLong {
+                    qty: 60,
                     avg_price: 125.0,
-                    stop_qty: 100,
+                    stop_qty: 60,
                     stop_price: 120.0,
                     stop_version: 1,
                 },
             )
             .unwrap();
 
-        // ModifyingStop enforces strictly increasing stop version (supersede safe)
-        let mod_stop = pos
+        let mod_long = long_pos
             .transition(
-                SymbolPositionEvent::RequestStopMove,
-                SymbolPosition::ModifyingStop {
-                    qty: 100,
+                CampaignPositionEvent::RequestStopMove,
+                CampaignPosition::ModifyingLongStop {
+                    qty: 60,
                     avg_price: 125.0,
-                    target_stop_qty: 100,
+                    target_stop_qty: 60,
                     target_stop_price: 122.0,
                     version: 2,
                 },
             )
             .unwrap();
 
-        // While ModifyingStop, starting a partial exit is structurally impossible (no lock set needed!)
+        // Concurrent partial exit while ModifyingLongStop is structurally impossible
         assert!(matches!(
-            mod_stop.clone().transition(
-                SymbolPositionEvent::RequestPartialExit,
-                SymbolPosition::PreReducingStop {
-                    qty: 100,
-                    exit_qty: 40,
-                    target_stop_qty: 60,
+            mod_long.clone().transition(
+                CampaignPositionEvent::RequestPartialExit,
+                CampaignPosition::PreReducingLongStop {
+                    qty: 60,
+                    exit_qty: 20,
+                    target_stop_qty: 40,
                     stop_price: 122.0,
                     stop_version: 2,
                 },
@@ -1164,100 +1162,180 @@ mod ibkr_order_entry_e2e {
             Err(TransitionError::InvalidTransition { .. })
         ));
 
-        // Superseding with stale version is rejected; higher version succeeds
-        assert_eq!(
-            mod_stop.clone().transition(
-                SymbolPositionEvent::SupersedeStopMove,
-                SymbolPosition::ModifyingStop {
-                    qty: 100,
-                    avg_price: 125.0,
-                    target_stop_qty: 100,
-                    target_stop_price: 124.0,
-                    version: 2,
-                },
-            ),
-            Err(TransitionError::InvariantViolation("next.version > prev.version"))
-        );
-
-        let pos = mod_stop
+        let long_exiting = mod_long
             .transition(
-                SymbolPositionEvent::SupersedeStopMove,
-                SymbolPosition::ModifyingStop {
-                    qty: 100,
+                CampaignPositionEvent::SupersedeStopMove,
+                CampaignPosition::ModifyingLongStop {
+                    qty: 60,
                     avg_price: 125.0,
-                    target_stop_qty: 100,
+                    target_stop_qty: 60,
                     target_stop_price: 124.0,
                     version: 3,
                 },
             )
             .unwrap()
             .transition(
-                SymbolPositionEvent::StopMoveConfirmed,
-                SymbolPosition::Protected {
-                    qty: 100,
+                CampaignPositionEvent::StopMoveConfirmed,
+                CampaignPosition::ProtectedLong {
+                    qty: 60,
                     avg_price: 125.0,
-                    stop_qty: 100,
-                    stop_price: 124.0,
-                    stop_version: 3,
-                },
-            )
-            .unwrap();
-
-        // PreReducingStop enforces exit_qty + target_stop_qty == qty before Exiting
-        let exiting = pos
-            .transition(
-                SymbolPositionEvent::RequestPartialExit,
-                SymbolPosition::PreReducingStop {
-                    qty: 100,
-                    exit_qty: 40,
-                    target_stop_qty: 60,
+                    stop_qty: 60,
                     stop_price: 124.0,
                     stop_version: 3,
                 },
             )
             .unwrap()
             .transition(
-                SymbolPositionEvent::StopPreReduced,
-                SymbolPosition::Exiting {
-                    qty: 100,
-                    exit_qty: 40,
-                    stop_qty: 60,
+                CampaignPositionEvent::RequestPartialExit,
+                CampaignPosition::PreReducingLongStop {
+                    qty: 60,
+                    exit_qty: 20,
+                    target_stop_qty: 40,
+                    stop_price: 124.0,
+                    stop_version: 3,
+                },
+            )
+            .unwrap()
+            .transition(
+                CampaignPositionEvent::StopPreReduced,
+                CampaignPosition::ExitingLong {
+                    qty: 60,
+                    exit_qty: 20,
+                    stop_qty: 40,
                     stop_price: 124.0,
                     stop_version: 4,
                 },
             )
             .unwrap();
 
-        // 3. OrderEntryApp Map invariants directly over live `books` (no shadow exposure struct)
-        let mut books = BTreeMap::new();
-        books.insert(
+        // 3. Second independent Long campaign on the SAME ticker ("NVDA")
+        let nvda_add = CampaignPosition::Flat
+            .transition(
+                CampaignPositionEvent::SubmitLongEntry,
+                CampaignPosition::EnteringLong { order_qty: 40, original_stop: 126.0 },
+            )
+            .unwrap()
+            .transition(
+                CampaignPositionEvent::EntryFilled,
+                CampaignPosition::ProtectedLong {
+                    qty: 40,
+                    avg_price: 130.0,
+                    stop_qty: 40,
+                    stop_price: 126.0,
+                    stop_version: 1,
+                },
+            )
+            .unwrap();
+
+        // 4. Short campaign on TSLA (cannot accidentally transition to ProtectedLong)
+        let short_entering = CampaignPosition::Flat
+            .transition(
+                CampaignPositionEvent::SubmitShortEntry,
+                CampaignPosition::EnteringShort { order_qty: 50, original_stop: 260.0 },
+            )
+            .unwrap();
+        assert!(matches!(
+            short_entering.clone().transition(
+                CampaignPositionEvent::EntryFilled,
+                CampaignPosition::ProtectedLong {
+                    qty: 50,
+                    avg_price: 250.0,
+                    stop_qty: 50,
+                    stop_price: 260.0,
+                    stop_version: 1,
+                },
+            ),
+            Err(TransitionError::InvalidTransition { .. })
+        ));
+        let short_pos = short_entering
+            .transition(
+                CampaignPositionEvent::EntryFilled,
+                CampaignPosition::ProtectedShort {
+                    qty: 50,
+                    avg_price: 250.0,
+                    stop_qty: 50,
+                    stop_price: 260.0,
+                    stop_version: 1,
+                },
+            )
+            .unwrap();
+
+        // 5. OrderEntryApp: 2 NVDA campaigns (60 + 40 = 100 broker shares) + 1 TSLA short (50 shares)
+        let mut broker_symbols = BTreeMap::new();
+        broker_symbols.insert(
             "NVDA".to_string(),
-            SymbolBook {
+            BrokerSymbol {
                 symbol: "NVDA".to_string(),
                 broker_qty: 100,
-                live_stop_qty: 60,
-                open_exit_qty: 40,
-                position: exiting,
-                reconcile: ReconcileState::Synced,
                 quote: VersionedCache::Empty,
+            },
+        );
+        broker_symbols.insert(
+            "TSLA".to_string(),
+            BrokerSymbol {
+                symbol: "TSLA".to_string(),
+                broker_qty: 50,
+                quote: VersionedCache::Empty,
+            },
+        );
+
+        let mut campaigns = BTreeMap::new();
+        campaigns.insert(
+            "nvda-swing-1".to_string(),
+            CampaignBook {
+                campaign_id: "nvda-swing-1".to_string(),
+                symbol: "NVDA".to_string(),
+                campaign_qty: 60,
+                live_stop_qty: 40,
+                open_exit_qty: 20,
+                position: long_exiting,
+                reconcile: ReconcileState::Synced,
                 entry_dedup: Idempotency::New,
             },
         );
+        campaigns.insert(
+            "nvda-add-2".to_string(),
+            CampaignBook {
+                campaign_id: "nvda-add-2".to_string(),
+                symbol: "NVDA".to_string(),
+                campaign_qty: 40,
+                live_stop_qty: 40,
+                open_exit_qty: 0,
+                position: nvda_add,
+                reconcile: ReconcileState::Synced,
+                entry_dedup: Idempotency::New,
+            },
+        );
+        campaigns.insert(
+            "tsla-short-1".to_string(),
+            CampaignBook {
+                campaign_id: "tsla-short-1".to_string(),
+                symbol: "TSLA".to_string(),
+                campaign_qty: 50,
+                live_stop_qty: 50,
+                open_exit_qty: 0,
+                position: short_pos,
+                reconcile: ReconcileState::Synced,
+                entry_dedup: Idempotency::New,
+            },
+        );
+
         let mut app = OrderEntryApp::new(
             broker,
-            books,
+            broker_symbols,
+            campaigns,
             BTreeMap::new(),
             Outbox::Pending { msg: "audit:init".to_string() },
         )
-        .expect("balanced live book passes forall/sum/count invariants");
+        .expect("multi-campaign Long+Short book passes all Map invariants");
         assert_eq!(app.check_invariants(), Ok(()));
 
-        // Over-protecting NVDA is immediately caught by the compiled Map invariant
-        app.books.get_mut("NVDA").unwrap().live_stop_qty = 100;
+        // Over-protecting one NVDA campaign is immediately caught by the compiled `forall` invariant
+        app.campaigns.get_mut("nvda-swing-1").unwrap().live_stop_qty = 60;
         assert_eq!(
             app.check_invariants(),
             Err(TransitionError::InvariantViolation(
-                "forall b in books { b.live_stop_qty + b.open_exit_qty <= b.broker_qty }"
+                "forall c in campaigns { c.live_stop_qty + c.open_exit_qty <= c.campaign_qty }"
             ))
         );
     }

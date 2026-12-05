@@ -1,8 +1,7 @@
-// Spec-first per-symbol order book:
-// - Single authoritative `SymbolPosition` machine eliminates separate lock sets,
-//   illegal Campaign x StopState combinations, and nullable PendingStopMutation.
-// - `ReconcileState` replaces the 16-flag ReviewState frozenset.
-// - `SymbolBook` holds live exposure directly for Map invariants (no shadow structs).
+// Spec-first campaign book supporting:
+// - Explicit Long and Short lifecycles (impossible to flip sides mid-campaign)
+// - Multiple independent campaigns on the same ticker (keyed by campaign_id)
+// - Unified stop + exit states (no separate lock sets or nullable PendingStopMutation)
 
 use std::sync::{Idempotency, VersionedCache};
 
@@ -14,6 +13,7 @@ type Quote {
 
 type EntryPlan {
     symbol: String,
+    is_short: bool,
     quantity: u64,
     estimated_entry: f64,
     stop_price: f64,
@@ -21,55 +21,94 @@ type EntryPlan {
 }
 
 type ExitPlan {
+    campaign_id: String,
     symbol: String,
     quantity: u64,
     remaining_quantity: u64,
 }
 
 type StopMovePlan {
-    symbol: String,
+    campaign_id: String,
     target_stop: f64,
     protected_r: f64,
 }
 
-enum SymbolPosition {
+enum CampaignPosition {
     Flat
-        -> Entering on SubmitEntry,
+        -> EnteringLong on SubmitLongEntry
+        -> EnteringShort on SubmitShortEntry,
 
-    Entering { order_qty: u64, original_stop: f64 }
-        -> Protected on EntryFilled
+    // --- Long lifecycle ---
+    EnteringLong { order_qty: u64, original_stop: f64 }
+        -> ProtectedLong on EntryFilled
         -> Flat on EntryCancelled
         -> NeedsReconcile on BrokerAnomaly,
 
-    Protected { qty: u64, avg_price: f64, stop_qty: u64, stop_price: f64, stop_version: u64 }
-        -> ModifyingStop on RequestStopMove
-        -> PreReducingStop on RequestPartialExit
-        -> Closing on RequestFlatten
-        -> Flat on StopFilled
+    ProtectedLong { qty: u64, avg_price: f64, stop_qty: u64, stop_price: f64, stop_version: u64 }
+        -> ModifyingLongStop on RequestStopMove
+        -> PreReducingLongStop on RequestPartialExit
+        -> ClosingLong on RequestFlatten
+        -> Closed on StopFilled
         -> NeedsReconcile on BrokerAnomaly,
 
-    ModifyingStop { qty: u64, avg_price: f64, target_stop_qty: u64, target_stop_price: f64, version: u64 }
-        -> ModifyingStop on SupersedeStopMove
-        -> Protected on StopMoveConfirmed
+    ModifyingLongStop { qty: u64, avg_price: f64, target_stop_qty: u64, target_stop_price: f64, version: u64 }
+        -> ModifyingLongStop on SupersedeStopMove
+        -> ProtectedLong on StopMoveConfirmed
         -> NeedsReconcile on BrokerAnomaly,
 
-    PreReducingStop { qty: u64, exit_qty: u64, target_stop_qty: u64, stop_price: f64, stop_version: u64 }
-        -> Exiting on StopPreReduced
-        -> Protected on AbortPartialExit
+    PreReducingLongStop { qty: u64, exit_qty: u64, target_stop_qty: u64, stop_price: f64, stop_version: u64 }
+        -> ExitingLong on StopPreReduced
+        -> ProtectedLong on AbortPartialExit
         -> NeedsReconcile on BrokerAnomaly,
 
-    Exiting { qty: u64, exit_qty: u64, stop_qty: u64, stop_price: f64, stop_version: u64 }
-        -> Protected on PartialExitFilled
-        -> Flat on FullExitFilled
+    ExitingLong { qty: u64, exit_qty: u64, stop_qty: u64, stop_price: f64, stop_version: u64 }
+        -> ProtectedLong on PartialExitFilled
+        -> Closed on FullExitFilled
         -> NeedsReconcile on BrokerAnomaly,
 
-    Closing { qty: u64 }
-        -> Flat on CloseFilled
+    ClosingLong { qty: u64 }
+        -> Closed on CloseFilled
         -> NeedsReconcile on BrokerAnomaly,
 
+    // --- Short lifecycle ---
+    EnteringShort { order_qty: u64, original_stop: f64 }
+        -> ProtectedShort on EntryFilled
+        -> Flat on EntryCancelled
+        -> NeedsReconcile on BrokerAnomaly,
+
+    ProtectedShort { qty: u64, avg_price: f64, stop_qty: u64, stop_price: f64, stop_version: u64 }
+        -> ModifyingShortStop on RequestStopMove
+        -> PreReducingShortStop on RequestPartialExit
+        -> ClosingShort on RequestFlatten
+        -> Closed on StopFilled
+        -> NeedsReconcile on BrokerAnomaly,
+
+    ModifyingShortStop { qty: u64, avg_price: f64, target_stop_qty: u64, target_stop_price: f64, version: u64 }
+        -> ModifyingShortStop on SupersedeStopMove
+        -> ProtectedShort on StopMoveConfirmed
+        -> NeedsReconcile on BrokerAnomaly,
+
+    PreReducingShortStop { qty: u64, exit_qty: u64, target_stop_qty: u64, stop_price: f64, stop_version: u64 }
+        -> ExitingShort on StopPreReduced
+        -> ProtectedShort on AbortPartialExit
+        -> NeedsReconcile on BrokerAnomaly,
+
+    ExitingShort { qty: u64, exit_qty: u64, stop_qty: u64, stop_price: f64, stop_version: u64 }
+        -> ProtectedShort on PartialExitFilled
+        -> Closed on FullExitFilled
+        -> NeedsReconcile on BrokerAnomaly,
+
+    ClosingShort { qty: u64 }
+        -> Closed on CloseFilled
+        -> NeedsReconcile on BrokerAnomaly,
+
+    // --- Reconciliation & Terminal ---
     NeedsReconcile { reason: String }
-        -> Protected on ReconciledOpen
-        -> Flat on ReconciledFlat,
+        -> ProtectedLong on ReconciledLong
+        -> ProtectedShort on ReconciledShort
+        -> Closed on ReconciledFlat,
+
+    Closed -> !,
 }
 
 enum ReconcileState {
@@ -87,24 +126,31 @@ enum ReconcileState {
         -> Synced on OperatorResolved,
 }
 
-type SymbolBook {
+type BrokerSymbol {
     symbol: String,
     broker_qty: u64,
+    quote: VersionedCache<Quote>,
+}
+
+type CampaignBook {
+    campaign_id: String,
+    symbol: String,
+    campaign_qty: u64,
     live_stop_qty: u64,
     open_exit_qty: u64,
-    position: SymbolPosition,
+    position: CampaignPosition,
     reconcile: ReconcileState,
-    quote: VersionedCache<Quote>,
     entry_dedup: Idempotency<String>,
 }
 
-invariant SymbolPosition {
-    Entering {
+invariant CampaignPosition {
+    // Long invariants
+    EnteringLong {
         order_qty > 0;
         original_stop > 0.0;
     }
 
-    Protected {
+    ProtectedLong {
         qty > 0;
         avg_price > 0.0;
         stop_qty == qty;
@@ -112,35 +158,81 @@ invariant SymbolPosition {
         stop_version > 0;
     }
 
-    ModifyingStop {
+    ModifyingLongStop {
         qty > 0;
         target_stop_qty == qty;
         target_stop_price > 0.0;
         version > 0;
     }
 
-    Protected -> ModifyingStop {
+    ProtectedLong -> ModifyingLongStop {
         next.version > prev.stop_version;
     }
 
-    ModifyingStop -> ModifyingStop {
+    ModifyingLongStop -> ModifyingLongStop {
         next.version > prev.version;
     }
 
-    PreReducingStop {
+    PreReducingLongStop {
         qty > 0;
         exit_qty > 0;
         exit_qty < qty;
         exit_qty + target_stop_qty == qty;
     }
 
-    Exiting {
+    ExitingLong {
         qty > 0;
         exit_qty > 0;
         stop_qty + exit_qty == qty;
     }
 
-    Closing {
+    ClosingLong {
+        qty > 0;
+    }
+
+    // Short invariants
+    EnteringShort {
+        order_qty > 0;
+        original_stop > 0.0;
+    }
+
+    ProtectedShort {
+        qty > 0;
+        avg_price > 0.0;
+        stop_qty == qty;
+        stop_price > 0.0;
+        stop_version > 0;
+    }
+
+    ModifyingShortStop {
+        qty > 0;
+        target_stop_qty == qty;
+        target_stop_price > 0.0;
+        version > 0;
+    }
+
+    ProtectedShort -> ModifyingShortStop {
+        next.version > prev.stop_version;
+    }
+
+    ModifyingShortStop -> ModifyingShortStop {
+        next.version > prev.version;
+    }
+
+    PreReducingShortStop {
+        qty > 0;
+        exit_qty > 0;
+        exit_qty < qty;
+        exit_qty + target_stop_qty == qty;
+    }
+
+    ExitingShort {
+        qty > 0;
+        exit_qty > 0;
+        stop_qty + exit_qty == qty;
+    }
+
+    ClosingShort {
         qty > 0;
     }
 }
