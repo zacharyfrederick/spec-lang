@@ -184,8 +184,55 @@ fn verify_system(
             break;
         }
 
-        // Expand all legal single-machine transitions
+        // Expand legal transitions:
+        // - If `atomic` actions are declared on this system, machines participating in any `atomic`
+        //   only move via those coordinated `atomic` actions; non-participating machines move freely.
+        let atomic_fields: HashSet<&str> = sys
+            .atomics
+            .iter()
+            .flat_map(|a| a.steps.iter().map(|s| s.field.as_str()))
+            .collect();
+
+        for atomic in &sys.atomics {
+            let mut matches_all = true;
+            let mut next = curr.clone();
+            for step in &atomic.steps {
+                let Some(m_idx) = machines.iter().position(|(fname, _, _)| *fname == step.field)
+                else {
+                    matches_all = false;
+                    break;
+                };
+                let (_, en, _) = machines[m_idx];
+                if en.variants[curr[m_idx]].name != step.from {
+                    matches_all = false;
+                    break;
+                }
+                let Some(to_idx) = en.variants.iter().position(|x| x.name == step.to) else {
+                    matches_all = false;
+                    break;
+                };
+                next[m_idx] = to_idx;
+            }
+            if matches_all && visited.insert(next.clone()) {
+                let mut next_trace = trace.clone();
+                next_trace.push(TraceStep {
+                    field: sys.name.clone(),
+                    event: format!("atomic::{}", atomic.name),
+                    next_state: atomic
+                        .steps
+                        .iter()
+                        .map(|s| format!("{}={}", s.field, s.to))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                });
+                queue.push_back((next, next_trace));
+            }
+        }
+
         for (m_idx, (fname, en, _)) in machines.iter().enumerate() {
+            if atomic_fields.contains(*fname) {
+                continue;
+            }
             let v = &en.variants[curr[m_idx]];
             for t in &v.transitions {
                 if let Some(next_v_idx) = en.variants.iter().position(|x| x.name == t.target) {

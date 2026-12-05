@@ -134,6 +134,48 @@ fn check_file_with_modules(
                 }
             }
         }
+
+        // Validate `atomic` actions
+        for atomic in &s.atomics {
+            for step in &atomic.steps {
+                let Some(field) = s.fields.iter().find(|f| f.name == step.field) else {
+                    diags.push(Diagnostic {
+                        message: format!(
+                            "Atomic '{}' in system '{}' references unknown field '{}'",
+                            atomic.name, s.name, step.field
+                        ),
+                        span: step.span.clone(),
+                    });
+                    continue;
+                };
+                let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
+                let Some(en) = all_enums.get(base_ty) else {
+                    diags.push(Diagnostic {
+                        message: format!(
+                            "Atomic '{}' field '{}' has non-enum type '{}'",
+                            atomic.name, step.field, base_ty
+                        ),
+                        span: step.span.clone(),
+                    });
+                    continue;
+                };
+                let valid = en.variants.iter().any(|v| {
+                    v.name == step.from
+                        && v.transitions
+                            .iter()
+                            .any(|t| t.target == step.to && t.event == step.event)
+                });
+                if !valid {
+                    diags.push(Diagnostic {
+                        message: format!(
+                            "Atomic '{}' step '{}: {} -> {} on {}' is not a legal transition on '{}'",
+                            atomic.name, step.field, step.from, step.to, step.event, en.name
+                        ),
+                        span: step.span.clone(),
+                    });
+                }
+            }
+        }
     }
 
     for item in &file.items {

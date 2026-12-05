@@ -72,6 +72,23 @@ pub struct Transition {
 pub struct SystemDef {
     pub name: String,
     pub fields: Vec<SystemField>,
+    pub atomics: Vec<AtomicAction>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicAction {
+    pub name: String,
+    pub steps: Vec<AtomicStep>,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AtomicStep {
+    pub field: String,
+    pub from: String,
+    pub to: String,
+    pub event: String,
     pub span: Span,
 }
 
@@ -118,6 +135,7 @@ pub enum HoleKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoleDef {
     pub kind: HoleKind,
+    pub is_async: bool,
     pub name: String,
     pub params: Vec<Field>,
     pub ret_ty: Option<String>,

@@ -586,7 +586,95 @@ fn emit_system(
     }
     writeln!(out, "        Ok(())").unwrap();
     writeln!(out, "    }}").unwrap();
+
+    // Emit `atomic` coordinated transition methods (all-or-nothing commit after invariant check)
+    for atomic in &s.atomics {
+        let fn_name = to_snake_case(&atomic.name);
+        let mut extra_params = Vec::new();
+        for step in &atomic.steps {
+            let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
+            let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
+            let is_unit_target = enum_map
+                .get(base_ty)
+                .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
+                .is_some_and(|v| v.fields.is_empty());
+            if !is_unit_target {
+                extra_params.push(format!("next_{}: {}", step.field, map_rust_type(&field.ty)));
+            }
+        }
+
+        writeln!(out).unwrap();
+        if extra_params.is_empty() {
+            writeln!(
+                out,
+                "    pub fn {}(&mut self) -> Result<(), TransitionError> {{",
+                fn_name
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                out,
+                "    pub fn {}(&mut self, {}) -> Result<(), TransitionError> {{",
+                fn_name,
+                extra_params.join(", ")
+            )
+            .unwrap();
+        }
+        writeln!(out, "        let mut candidate = self.clone();").unwrap();
+        for step in &atomic.steps {
+            let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
+            let base_ty = field.ty.split('<').next().unwrap_or(&field.ty);
+            let is_unit_target = enum_map
+                .get(base_ty)
+                .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
+                .is_some_and(|v| v.fields.is_empty());
+            let next_expr = if is_unit_target {
+                format!("{}::{}", base_ty, step.to)
+            } else {
+                format!("next_{}", step.field)
+            };
+            writeln!(
+                out,
+                "        if candidate.{}.state_name() != \"{}\" {{",
+                step.field, step.from
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "            return Err(TransitionError::InvalidTransition {{ from: candidate.{}.state_name(), event: \"{}\", to: \"{}\" }});",
+                step.field, step.event, step.to
+            )
+            .unwrap();
+            writeln!(out, "        }}").unwrap();
+            writeln!(
+                out,
+                "        candidate.{} = candidate.{}.transition({}Event::{}, {})?;",
+                step.field, step.field, base_ty, step.event, next_expr
+            )
+            .unwrap();
+        }
+        writeln!(out, "        candidate.check_invariants()?;").unwrap();
+        writeln!(out, "        *self = candidate;").unwrap();
+        writeln!(out, "        Ok(())").unwrap();
+        writeln!(out, "    }}").unwrap();
+    }
+
     writeln!(out, "}}\n").unwrap();
+}
+
+fn to_snake_case(s: &str) -> String {
+    let mut out = String::new();
+    for (idx, c) in s.chars().enumerate() {
+        if c.is_ascii_uppercase() {
+            if idx > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 fn emit_holes_trait(out: &mut String, holes: &[&HoleDef]) {
@@ -602,9 +690,12 @@ fn emit_holes_trait(out: &mut String, holes: &[&HoleDef]) {
     .unwrap();
     writeln!(out, "pub trait Holes {{").unwrap();
     for h in holes {
-        let kind_doc = match h.kind {
-            HoleKind::PureFn => "Pure `fn` hole (must not perform external I/O).",
-            HoleKind::Effect => "External `effect` hole (I/O boundary).",
+        let kind_doc = match (h.kind, h.is_async) {
+            (HoleKind::PureFn, _) => "Pure `fn` hole (must not perform external I/O).",
+            (HoleKind::Effect, true) => {
+                "External `async effect` hole (non-blocking; other events may interleave while in flight)."
+            }
+            (HoleKind::Effect, false) => "External `effect` hole (I/O boundary).",
         };
         writeln!(out, "    /// {}", kind_doc).unwrap();
         let params: Vec<String> = h

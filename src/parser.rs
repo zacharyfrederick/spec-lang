@@ -90,9 +90,12 @@ impl Parser {
             } else if self.is_ident("invariant") {
                 items.push(Item::Invariant(self.parse_invariant()?));
             } else if self.is_ident("fn") {
-                items.push(Item::Hole(self.parse_hole(HoleKind::PureFn)?));
+                items.push(Item::Hole(self.parse_hole(HoleKind::PureFn, false)?));
+            } else if self.is_ident("async") {
+                self.bump();
+                items.push(Item::Hole(self.parse_hole(HoleKind::Effect, true)?));
             } else if self.is_ident("effect") {
-                items.push(Item::Hole(self.parse_hole(HoleKind::Effect)?));
+                items.push(Item::Hole(self.parse_hole(HoleKind::Effect, false)?));
             } else {
                 let tok = self.peek();
                 return Err(format!(
@@ -305,7 +308,12 @@ impl Parser {
         let (name, _) = self.expect_ident()?;
         self.expect_kind(TokenKind::LBrace)?;
         let mut fields = Vec::new();
+        let mut atomics = Vec::new();
         while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
+            if self.is_ident("atomic") {
+                atomics.push(self.parse_atomic()?);
+                continue;
+            }
             let (fname, fspan) = self.expect_ident()?;
             self.expect_kind(TokenKind::Colon)?;
             let ty = self.parse_type_expr()?;
@@ -327,7 +335,38 @@ impl Parser {
             }
         }
         self.expect_kind(TokenKind::RBrace)?;
-        Ok(SystemDef { name, fields, span })
+        Ok(SystemDef {
+            name,
+            fields,
+            atomics,
+            span,
+        })
+    }
+
+    fn parse_atomic(&mut self) -> Result<AtomicAction, String> {
+        let span = self.expect_kw("atomic")?;
+        let (name, _) = self.expect_ident()?;
+        self.expect_kind(TokenKind::LBrace)?;
+        let mut steps = Vec::new();
+        while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
+            let (field, sspan) = self.expect_ident()?;
+            self.expect_kind(TokenKind::Colon)?;
+            let (from, _) = self.expect_ident()?;
+            self.expect_kind(TokenKind::Arrow)?;
+            let (to, _) = self.expect_ident()?;
+            self.expect_kw("on")?;
+            let (event, _) = self.expect_ident()?;
+            self.expect_kind(TokenKind::Semi)?;
+            steps.push(AtomicStep {
+                field,
+                from,
+                to,
+                event,
+                span: sspan,
+            });
+        }
+        self.expect_kind(TokenKind::RBrace)?;
+        Ok(AtomicAction { name, steps, span })
     }
 
     fn parse_invariant(&mut self) -> Result<InvariantDef, String> {
@@ -383,7 +422,7 @@ impl Parser {
         Ok(exprs)
     }
 
-    fn parse_hole(&mut self, kind: HoleKind) -> Result<HoleDef, String> {
+    fn parse_hole(&mut self, kind: HoleKind, is_async: bool) -> Result<HoleDef, String> {
         let span = match kind {
             HoleKind::PureFn => self.expect_kw("fn")?,
             HoleKind::Effect => self.expect_kw("effect")?,
@@ -411,6 +450,7 @@ impl Parser {
         self.expect_kind(TokenKind::Semi)?;
         Ok(HoleDef {
             kind,
+            is_async,
             name,
             params,
             ret_ty,

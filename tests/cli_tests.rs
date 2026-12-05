@@ -145,6 +145,18 @@ fn cli_verify_catches_traffic_light_counterexample_and_verifies_safe_spec() {
     assert!(stderr.contains("COUNTEREXAMPLE"), "stderr was:\n{}", stderr);
     assert!(stderr.contains("north_south.TimerElapsed -> Green"), "stderr was:\n{}", stderr);
 
+    // Coordinated intersection with `atomic` steps is PROVEN safe (4 reachable states, 0 violations)
+    let coord =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/coordinated_intersection.spec");
+    let coord_ok = specc().arg("verify").arg(&coord).output().unwrap();
+    assert!(
+        coord_ok.status.success(),
+        "expected coordinated_intersection.spec to verify cleanly: {}",
+        String::from_utf8_lossy(&coord_ok.stderr)
+    );
+    let coord_out = String::from_utf8_lossy(&coord_ok.stdout);
+    assert!(coord_out.contains("4 reachable states, 0 violations"), "stdout was:\n{}", coord_out);
+
     // Safe single-machine spec passes `specc verify`
     let pos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/position.spec");
     let ok = specc().arg("verify").arg(&pos).output().unwrap();

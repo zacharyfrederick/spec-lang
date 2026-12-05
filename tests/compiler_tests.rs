@@ -439,6 +439,36 @@ mod behavioral_tests {
 "#,
                 );
             }
+            "coordinated_intersection" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn atomic_handover_cycles_without_violating_invariant() {
+        let mut inter = CoordinatedIntersection::new().expect("initial Red + Green valid");
+        // Out-of-order atomic handover is rejected without mutating state
+        assert!(inter.handover_to_ns().is_err());
+        assert_eq!(inter.north_south, TrafficLight::Red);
+        assert_eq!(inter.east_west, TrafficLight::Green);
+
+        // Full safe cycle via generated atomic methods
+        inter.east_west_to_yellow().unwrap();
+        inter.handover_to_ns().unwrap();
+        assert_eq!(inter.north_south, TrafficLight::Green);
+        assert_eq!(inter.east_west, TrafficLight::Red);
+
+        inter.north_south_to_yellow().unwrap();
+        inter.handover_to_ew().unwrap();
+        assert_eq!(inter.north_south, TrafficLight::Red);
+        assert_eq!(inter.east_west, TrafficLight::Green);
+    }
+}
+"#,
+                );
+            }
             "api_gateway" => {
                 rust_code.push_str(
                     r#"

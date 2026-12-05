@@ -41,6 +41,16 @@ Rather than writing prose prompts and auditing sprawling imperative diffs, a dev
 
 ---
 
+## Concurrency Model (Declarations, Not Primitives)
+
+`spec-lang` deliberately avoids low-level concurrency primitives (`Mutex`, `Arc`, `spawn`, channels)—those belong in the Rust runtime. Instead, concurrency is expressed through three declarative concepts:
+
+1. **`atomic` multi-machine transitions (implemented):** Declares coordinated steps across multiple machines in a `system` that commit indivisibly after invariant checks—allowing `specc verify` to prove coordinated systems safe (see `examples/coordinated_intersection.spec`).
+2. **`async effect` re-entrancy (implemented):** Marks an external I/O hole as non-blocking so readers and LLMs know other events may interleave while the effect is in flight (requiring explicit in-flight states like `EnteringLong`).
+3. **`serialized` boundaries (planned):** Declares per-key actor/queue serialization (e.g., per `symbol` or `campaign_id` in a `Map`) so both the driver and model checker know which transitions run concurrently vs. strictly ordered.
+
+---
+
 ## Roadmap
 
 - **v1 (implemented here):** Zero-dependency Rust transpiler (`specc`) with 8 fully compiled primitives: `type`, `enum`, `->` / `-> !`, `on`, `when` guards, `system` structs, state/transition/system `invariant`s, and `fn`/`effect` `implement;` holes (`pub trait Holes`).
