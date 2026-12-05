@@ -1,0 +1,13 @@
+[book]
+title = "The spec-lang Book"
+description = "A progressive guide to compressing software into formal, human-readable specifications."
+language = "en"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+default-theme = "rust"
+preferred-dark-theme = "ayu"
+git-repository-icon = "fa-github"

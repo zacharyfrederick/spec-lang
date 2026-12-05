@@ -1,3 +1,4 @@
 /target
+/docs/book/book
 **/*.rs.bk
 .DS_Store

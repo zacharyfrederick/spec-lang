@@ -6,7 +6,7 @@ Runtime invariant checks catch bugs when code runs. **Static model checking (`sp
 
 ## The Bug: Uncoordinated Traffic Lights
 
-Look at [`examples/traffic_light.spec`](../../examples/traffic_light.spec):
+Look at [`examples/traffic_light.spec`](../../../examples/traffic_light.spec):
 
 ```rust
 enum TrafficLight {
@@ -47,7 +47,7 @@ Because `north_south` and `east_west` step independently, `north_south` can turn
 
 ## The Fix: Coordinated `atomic` Steps
 
-Declare **`atomic`** actions inside the `system` so the two lights hand off indivisibly ([`examples/coordinated_intersection.spec`](../../examples/coordinated_intersection.spec)):
+Declare **`atomic`** actions inside the `system` so the two lights hand off indivisibly ([`examples/coordinated_intersection.spec`](../../../examples/coordinated_intersection.spec)):
 
 ```rust
 system CoordinatedIntersection {

@@ -1,6 +1,6 @@
 # Chapter 7: Capstone — Holes, `async effect`, and a Real Multi-File System
 
-To see every piece working together at real-world scale, open [`examples/ibkr_order_entry/`](../../examples/ibkr_order_entry/)—a complete IBKR day/swing order entry control plane compressed into **3 files (~200 lines total)**.
+To see every piece working together at real-world scale, open [`examples/ibkr_order_entry/`](../../../examples/ibkr_order_entry/)—a complete IBKR day/swing order entry control plane compressed into **3 files (~200 lines total)**.
 
 ---
 
@@ -63,4 +63,4 @@ The spec stays small enough to hold in your head; `specc` and `rustc` make sure 
 
 ---
 
-[← Back to Table of Contents](README.md)
+[← Back to Summary](SUMMARY.md)
