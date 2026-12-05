@@ -20,6 +20,7 @@ type Ir {
 
 type HoleSpec {
     id: HoleId,
+    is_effect: bool,
     is_async: bool,
     signature: FnSig,
     allowed_io: Set<EffectSig>,

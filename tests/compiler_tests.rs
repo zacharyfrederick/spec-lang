@@ -2348,3 +2348,289 @@ assert data["holes"][1]["is_async"] is True
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn category_split_hole_traits_and_native_async_holes_e2e() {
+    let tmp = std::env::temp_dir().join("specc_split_holes_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Spec with all 3 hole categories (including a 0-parameter async effect)
+    let full_spec = r#"
+type PriceMicros = i64;
+
+enum OrderGate {
+    Idle -> Open on Submit,
+    Open -> Filled on Fill,
+    Filled -> !,
+}
+
+fn size_order(entry: PriceMicros, stop: PriceMicros) -> i64 implement;
+effect append_audit(entry_json: String) -> Result<u64, String> implement;
+async effect fetch_catalog() -> Result<Vec<String>, String> implement;
+async effect send_order(ticker: String, qty: i64) -> Result<String, String> implement;
+"#;
+
+    let mut rs = compile_to_rust(full_spec).expect("compile full split-holes spec");
+    assert!(rs.contains("pub trait Holes {"));
+    assert!(rs.contains("pub trait PureHoles {"));
+    assert!(rs.contains("pub trait EffectHoles {"));
+    assert!(rs.contains("#[allow(async_fn_in_trait)]\npub trait AsyncHoles {"));
+    assert!(rs.contains("async fn fetch_catalog(&self) -> Result<Vec<String>, String>;"));
+    assert!(rs.contains("async fn send_order(&self, ticker: String, qty: i64) -> Result<String, String>;"));
+
+    // Implement PureHoles, EffectHoles, and AsyncHoles on three separate structs and `.await`
+    // AsyncHoles using a zero-dependency std::task::Waker + block_on helper.
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod split_holes_tests {
+    use super::*;
+    use std::future::Future;
+    use std::pin::pin;
+    use std::task::{Context, Poll, Waker};
+
+    fn block_on<F: Future>(fut: F) -> F::Output {
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        let mut fut = pin!(fut);
+        loop {
+            match fut.as_mut().poll(&mut cx) {
+                Poll::Ready(val) => return val,
+                Poll::Pending => std::thread::yield_now(),
+            }
+        }
+    }
+
+    struct PureMath;
+    impl PureHoles for PureMath {
+        fn size_order(&self, entry: PriceMicros, stop: PriceMicros) -> i64 {
+            (entry - stop).abs()
+        }
+    }
+
+    struct LocalAudit;
+    impl EffectHoles for LocalAudit {
+        fn append_audit(&self, entry_json: String) -> Result<u64, String> {
+            Ok(entry_json.len() as u64)
+        }
+    }
+
+    struct VenueClient;
+    impl AsyncHoles for VenueClient {
+        async fn fetch_catalog(&self) -> Result<Vec<String>, String> {
+            Ok(vec!["BTC-PERP".to_string(), "ETH-PERP".to_string()])
+        }
+
+        async fn send_order(&self, ticker: String, qty: i64) -> Result<String, String> {
+            Ok(format!("ord-{}-{}", ticker, qty))
+        }
+    }
+
+    #[test]
+    fn separate_structs_implement_split_traits_and_await_async_holes() {
+        let math = PureMath;
+        assert_eq!(math.size_order(100_000_000, 95_000_000), 5_000_000);
+
+        let audit = LocalAudit;
+        assert_eq!(audit.append_audit("{\"ok\":true}".to_string()), Ok(11));
+
+        let client = VenueClient;
+        let markets = block_on(client.fetch_catalog()).expect("catalog ok");
+        assert_eq!(markets, vec!["BTC-PERP".to_string(), "ETH-PERP".to_string()]);
+
+        let order_id = block_on(async {
+            let qty = math.size_order(105, 100);
+            client.send_order("BTC-PERP".to_string(), qty).await
+        })
+        .expect("async order ok");
+        assert_eq!(order_id, "ord-BTC-PERP-5");
+    }
+}
+"#,
+    );
+
+    let rs_path = tmp.join("split_holes.rs");
+    let bin_path = tmp.join("split_holes_bin");
+    fs::write(&rs_path, &rs).unwrap();
+
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc failed on split holes (with -D warnings):\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "split holes test binary failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    // 2. Empty split traits must NOT be emitted
+    let pure_only_spec = r#"
+enum Flag { Off -> On on Flip, On -> Off on Flip }
+fn compute(x: i64) -> i64 implement;
+"#;
+    let pure_only_rs = compile_to_rust(pure_only_spec).expect("pure-only rust");
+    assert!(pure_only_rs.contains("pub trait Holes {"));
+    assert!(pure_only_rs.contains("pub trait PureHoles {"));
+    assert!(!pure_only_rs.contains("pub trait EffectHoles"));
+    assert!(!pure_only_rs.contains("pub trait AsyncHoles"));
+
+    let async_only_spec = r#"
+enum Flag { Off -> On on Flip, On -> Off on Flip }
+async effect notify(msg: String) -> Result<(), String> implement;
+"#;
+    let async_only_rs = compile_to_rust(async_only_spec).expect("async-only rust");
+    assert!(async_only_rs.contains("pub trait Holes {"));
+    assert!(!async_only_rs.contains("pub trait PureHoles"));
+    assert!(!async_only_rs.contains("pub trait EffectHoles"));
+    assert!(async_only_rs.contains("pub trait AsyncHoles {"));
+
+    // 3. Python codegen emits companion PureHoles, EffectHoles, AsyncHoles Protocols (omitting empty)
+    let full_spec_path = tmp.join("full_holes.spec");
+    fs::write(&full_spec_path, full_spec).unwrap();
+    let mut py = compile_file_to_python(&full_spec_path).expect("compile full split-holes python");
+    assert!(py.contains("class Holes(Protocol):"));
+    assert!(py.contains("class PureHoles(Protocol):"));
+    assert!(py.contains("class EffectHoles(Protocol):"));
+    assert!(py.contains("class AsyncHoles(Protocol):"));
+    assert!(py.contains("    async def fetch_catalog(self) -> list[str] | str: ..."));
+    assert!(py.contains("    async def send_order(self, ticker: str, qty: int) -> str | str: ..."));
+
+    py.push_str(
+        r#"
+import asyncio
+
+class PureImpl:
+    def size_order(self, entry: PriceMicros, stop: PriceMicros) -> int:
+        return abs(entry - stop)
+
+class EffectImpl:
+    def append_audit(self, entry_json: str) -> int | str:
+        return len(entry_json)
+
+class AsyncImpl:
+    async def fetch_catalog(self) -> list[str] | str:
+        return ["BTC-PERP"]
+
+    async def send_order(self, ticker: str, qty: int) -> str | str:
+        return f"ord-{ticker}-{qty}"
+
+p: PureHoles = PureImpl()
+e: EffectHoles = EffectImpl()
+a: AsyncHoles = AsyncImpl()
+assert p.size_order(100, 95) == 5
+assert e.append_audit("{}") == 2
+assert asyncio.run(a.fetch_catalog()) == ["BTC-PERP"]
+assert asyncio.run(a.send_order("BTC-PERP", 5)) == "ord-BTC-PERP-5"
+"#,
+    );
+    let py_path = tmp.join("split_holes.py");
+    fs::write(&py_path, py).unwrap();
+    let py_out = Command::new("python3").arg(&py_path).output().unwrap();
+    assert!(
+        py_out.status.success(),
+        "python3 failed on split holes:\n{}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+
+    let pure_only_path = tmp.join("pure_only.spec");
+    fs::write(&pure_only_path, pure_only_spec).unwrap();
+    let pure_only_py = compile_file_to_python(&pure_only_path).expect("pure-only python");
+    assert!(pure_only_py.contains("class Holes(Protocol):"));
+    assert!(pure_only_py.contains("class PureHoles(Protocol):"));
+    assert!(!pure_only_py.contains("class EffectHoles"));
+    assert!(!pure_only_py.contains("class AsyncHoles"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn types_and_helpers_only_library_spec_passes_rust_and_python_tests() {
+    let tmp = std::env::temp_dir().join("specc_library_module_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let lib_spec = r#"
+type PriceMicros = i64;
+type QtyCenti = i64;
+
+type Quote {
+    bid_micros: PriceMicros,
+    ask_micros: PriceMicros,
+}
+
+fn is_valid_tick(price: PriceMicros, tick: PriceMicros) -> bool =
+    tick > 0 && price > 0 && (price % tick) == 0;
+"#;
+
+    let mut rs = compile_to_rust(lib_spec).expect("compile types-only library spec");
+    assert!(rs.contains("fn spec_compiles_and_has_machines()"));
+    assert!(rs.contains("assert!(4 > 0);"));
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod library_helper_tests {
+    use super::*;
+
+    #[test]
+    fn helpers_and_types_work() {
+        let q = Quote { bid_micros: 100_000, ask_micros: 101_000 };
+        assert!(is_valid_tick(q.bid_micros, 1_000));
+        assert!(!is_valid_tick(100_500, 1_000));
+    }
+}
+"#,
+    );
+
+    let rs_path = tmp.join("types_lib.rs");
+    let bin_path = tmp.join("types_lib_bin");
+    fs::write(&rs_path, rs).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc failed on types-only library spec:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "types-only library test binary failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    let spec_path = tmp.join("types_lib.spec");
+    fs::write(&spec_path, lib_spec).unwrap();
+    let mut py = compile_file_to_python(&spec_path).expect("python types-only library spec");
+    py.push_str(
+        r#"
+q = Quote(bid_micros=100_000, ask_micros=101_000)
+assert is_valid_tick(q.bid_micros, 1_000) is True
+assert is_valid_tick(100_500, 1_000) is False
+"#,
+    );
+    let py_path = tmp.join("types_lib.py");
+    fs::write(&py_path, py).unwrap();
+    let py_out = Command::new("python3").arg(&py_path).output().unwrap();
+    assert!(
+        py_out.status.success(),
+        "python3 failed on types-only library spec:\n{}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

@@ -68,4 +68,6 @@ Split large applications across local `.spec` files using `self::` (same directo
 
 When `specc build` compiles a multi-file spec into a single standalone Rust file, each imported module is emitted as an inline Rust submodule (`std::net` → `pub mod std_net`, `self::broker` → `pub mod mod_broker`), and your `use` items are re-exported at the root with `pub use`.
 
+Shared **library modules** that contain only type aliases (`type PriceMicros = i64;`), `type` structs, and pure `fn` helpers (with zero `enum` or `system` machines) are also first-class: they can be imported via `use self::types::{...}` and verified standalone with `specc check` and `specc test`.
+
 Next: [Chapter 7: Capstone — Holes, `async effect`, and a Real Multi-File System →](07_holes_and_building_a_real_system.md)

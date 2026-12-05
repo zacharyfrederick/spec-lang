@@ -221,24 +221,8 @@ pub fn generate_holes_scaffold(pkg: &LoadedPackage, gen_mod: &str) -> String {
     writeln!(out).unwrap();
     writeln!(out, "impl Holes for AppHoles {{").unwrap();
     for h in &holes {
-        let params: Vec<String> = h
-            .params
-            .iter()
-            .map(|p| format!("{}: {}", p.name, map_rust_type(&p.ty)))
-            .collect();
-        let ret = h
-            .ret_ty
-            .as_ref()
-            .map(|r| format!(" -> {}", map_rust_type(r)))
-            .unwrap_or_default();
-        writeln!(
-            out,
-            "    fn {}(&self, {}){} {{",
-            h.name,
-            params.join(", "),
-            ret
-        )
-        .unwrap();
+        let sig = format_rust_hole_sig(h, false);
+        writeln!(out, "    {} {{", sig).unwrap();
         writeln!(out, "        todo!(\"implement {}\")", h.name).unwrap();
         writeln!(out, "    }}",).unwrap();
     }
@@ -298,23 +282,25 @@ fn emit_file_items(
     }
 
     // 0. Emit `type Name = Target;` type aliases
-    let mut had_alias = false;
+    let mut local_type_aliases = 0usize;
     for item in &file.items {
         if let Item::TypeAlias(ta) = item {
             writeln!(out, "pub type {} = {};", ta.name, map_rust_type(&ta.target)).unwrap();
-            had_alias = true;
+            local_type_aliases += 1;
         }
     }
-    if had_alias {
+    if local_type_aliases > 0 {
         writeln!(out).unwrap();
     }
 
     // 1. Emit `type` definitions
     let mut type_map: HashMap<&str, &TypeDef> = HashMap::new();
+    let mut local_types = 0usize;
     for item in &file.items {
         if let Item::Type(t) = item {
             type_map.insert(t.name.as_str(), t);
             emit_type(out, t, opts);
+            local_types += 1;
         }
     }
     for item in &file.items {
@@ -335,9 +321,11 @@ fn emit_file_items(
     }
 
     // 1.5. Emit pure single-expression `fn` helpers (usable in guards, invariants, and app code)
+    let mut local_pure_fns = 0usize;
     for item in &file.items {
         if let Item::PureFn(f) = item {
             emit_pure_fn(out, f);
+            local_pure_fns += 1;
         }
     }
 
@@ -412,7 +400,12 @@ fn emit_file_items(
         } else {
             enum_map.len().max(system_count)
         };
-        emit_generated_tests(out, machine_count);
+        let item_count = if machine_count > 0 {
+            machine_count
+        } else {
+            local_type_aliases + local_types + local_pure_fns
+        };
+        emit_generated_tests(out, item_count);
     }
 }
 
@@ -894,6 +887,35 @@ fn to_snake_case(s: &str) -> String {
     out
 }
 
+fn format_rust_hole_sig(h: &HoleDef, async_fn: bool) -> String {
+    let params: Vec<String> = h
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, map_rust_type(&p.ty)))
+        .collect();
+    let ret = h
+        .ret_ty
+        .as_ref()
+        .map(|r| format!(" -> {}", map_rust_type(r)))
+        .unwrap_or_default();
+    let kw = if async_fn { "async fn" } else { "fn" };
+    if params.is_empty() {
+        format!("{} {}(&self){}", kw, h.name, ret)
+    } else {
+        format!("{} {}(&self, {}){}", kw, h.name, params.join(", "), ret)
+    }
+}
+
+fn hole_kind_doc(h: &HoleDef) -> &'static str {
+    match (h.kind, h.is_async) {
+        (HoleKind::PureFn, _) => "Pure `fn` hole (must not perform external I/O).",
+        (HoleKind::Effect, true) => {
+            "External `async effect` hole (non-blocking; other events may interleave while in flight)."
+        }
+        (HoleKind::Effect, false) => "External `effect` hole (I/O boundary).",
+    }
+}
+
 fn emit_holes_trait(out: &mut String, holes: &[&HoleDef]) {
     writeln!(
         out,
@@ -907,41 +929,75 @@ fn emit_holes_trait(out: &mut String, holes: &[&HoleDef]) {
     .unwrap();
     writeln!(out, "pub trait Holes {{").unwrap();
     for h in holes {
-        let kind_doc = match (h.kind, h.is_async) {
-            (HoleKind::PureFn, _) => "Pure `fn` hole (must not perform external I/O).",
-            (HoleKind::Effect, true) => {
-                "External `async effect` hole (non-blocking; other events may interleave while in flight)."
-            }
-            (HoleKind::Effect, false) => "External `effect` hole (I/O boundary).",
-        };
-        writeln!(out, "    /// {}", kind_doc).unwrap();
-        let params: Vec<String> = h
-            .params
-            .iter()
-            .map(|p| format!("{}: {}", p.name, map_rust_type(&p.ty)))
-            .collect();
-        let ret = h
-            .ret_ty
-            .as_ref()
-            .map(|r| format!(" -> {}", map_rust_type(r)))
-            .unwrap_or_default();
-        writeln!(
-            out,
-            "    fn {}(&self, {}){};",
-            h.name,
-            params.join(", "),
-            ret
-        )
-        .unwrap();
+        writeln!(out, "    /// {}", hole_kind_doc(h)).unwrap();
+        writeln!(out, "    {};", format_rust_hole_sig(h, false)).unwrap();
     }
     writeln!(out, "}}\n").unwrap();
+
+    let pure_holes: Vec<&HoleDef> = holes
+        .iter()
+        .copied()
+        .filter(|h| h.kind == HoleKind::PureFn)
+        .collect();
+    if !pure_holes.is_empty() {
+        writeln!(
+            out,
+            "/// Pure `fn` implementation holes (deterministic, zero external I/O)."
+        )
+        .unwrap();
+        writeln!(out, "pub trait PureHoles {{").unwrap();
+        for h in &pure_holes {
+            writeln!(out, "    /// {}", hole_kind_doc(h)).unwrap();
+            writeln!(out, "    {};", format_rust_hole_sig(h, false)).unwrap();
+        }
+        writeln!(out, "}}\n").unwrap();
+    }
+
+    let effect_holes: Vec<&HoleDef> = holes
+        .iter()
+        .copied()
+        .filter(|h| h.kind == HoleKind::Effect && !h.is_async)
+        .collect();
+    if !effect_holes.is_empty() {
+        writeln!(
+            out,
+            "/// Synchronous `effect` implementation holes (local I/O boundary)."
+        )
+        .unwrap();
+        writeln!(out, "pub trait EffectHoles {{").unwrap();
+        for h in &effect_holes {
+            writeln!(out, "    /// {}", hole_kind_doc(h)).unwrap();
+            writeln!(out, "    {};", format_rust_hole_sig(h, false)).unwrap();
+        }
+        writeln!(out, "}}\n").unwrap();
+    }
+
+    let async_holes: Vec<&HoleDef> = holes
+        .iter()
+        .copied()
+        .filter(|h| h.kind == HoleKind::Effect && h.is_async)
+        .collect();
+    if !async_holes.is_empty() {
+        writeln!(
+            out,
+            "/// Non-blocking `async effect` implementation holes (native Rust 2024 `async fn`)."
+        )
+        .unwrap();
+        writeln!(out, "#[allow(async_fn_in_trait)]").unwrap();
+        writeln!(out, "pub trait AsyncHoles {{").unwrap();
+        for h in &async_holes {
+            writeln!(out, "    /// {}", hole_kind_doc(h)).unwrap();
+            writeln!(out, "    {};", format_rust_hole_sig(h, true)).unwrap();
+        }
+        writeln!(out, "}}\n").unwrap();
+    }
 }
 
-fn emit_generated_tests(out: &mut String, machine_count: usize) {
+fn emit_generated_tests(out: &mut String, item_count: usize) {
     writeln!(out, "#[cfg(test)]\nmod generated_tests {{").unwrap();
     writeln!(out, "    #[test]").unwrap();
     writeln!(out, "    fn spec_compiles_and_has_machines() {{").unwrap();
-    writeln!(out, "        assert!({} > 0);", machine_count).unwrap();
+    writeln!(out, "        assert!({} > 0);", item_count).unwrap();
     writeln!(out, "    }}").unwrap();
     writeln!(out, "}}").unwrap();
 }

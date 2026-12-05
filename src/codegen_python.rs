@@ -559,6 +559,33 @@ fn emit_py_system(
     }
 }
 
+fn emit_py_hole_method(out: &mut String, h: &HoleDef) {
+    let kw = if h.is_async { "async def" } else { "def" };
+    let params: Vec<String> = h
+        .params
+        .iter()
+        .map(|p| format!("{}: {}", p.name, map_py_type(&p.ty)))
+        .collect();
+    let ret = h
+        .ret_ty
+        .as_ref()
+        .map(|r| map_py_type(r))
+        .unwrap_or_else(|| "None".to_string());
+    if params.is_empty() {
+        writeln!(out, "    {} {}(self) -> {}: ...", kw, h.name, ret).unwrap();
+    } else {
+        writeln!(
+            out,
+            "    {} {}(self, {}) -> {}: ...",
+            kw,
+            h.name,
+            params.join(", "),
+            ret
+        )
+        .unwrap();
+    }
+}
+
 fn emit_py_holes_protocol(out: &mut String, holes: &[&HoleDef]) {
     writeln!(out, "class Holes(Protocol):").unwrap();
     writeln!(
@@ -567,32 +594,63 @@ fn emit_py_holes_protocol(out: &mut String, holes: &[&HoleDef]) {
     )
     .unwrap();
     for h in holes {
-        let kw = if h.is_async { "async def" } else { "def" };
-        let params: Vec<String> = h
-            .params
-            .iter()
-            .map(|p| format!("{}: {}", p.name, map_py_type(&p.ty)))
-            .collect();
-        let ret = h
-            .ret_ty
-            .as_ref()
-            .map(|r| map_py_type(r))
-            .unwrap_or_else(|| "None".to_string());
-        if params.is_empty() {
-            writeln!(out, "    {} {}(self) -> {}: ...", kw, h.name, ret).unwrap();
-        } else {
-            writeln!(
-                out,
-                "    {} {}(self, {}) -> {}: ...",
-                kw,
-                h.name,
-                params.join(", "),
-                ret
-            )
-            .unwrap();
-        }
+        emit_py_hole_method(out, h);
     }
     writeln!(out).unwrap();
+
+    let pure_holes: Vec<&HoleDef> = holes
+        .iter()
+        .copied()
+        .filter(|h| h.kind == HoleKind::PureFn)
+        .collect();
+    if !pure_holes.is_empty() {
+        writeln!(out, "class PureHoles(Protocol):").unwrap();
+        writeln!(
+            out,
+            "    \"\"\"Pure `fn` implementation holes (deterministic, zero external I/O).\"\"\""
+        )
+        .unwrap();
+        for h in &pure_holes {
+            emit_py_hole_method(out, h);
+        }
+        writeln!(out).unwrap();
+    }
+
+    let effect_holes: Vec<&HoleDef> = holes
+        .iter()
+        .copied()
+        .filter(|h| h.kind == HoleKind::Effect && !h.is_async)
+        .collect();
+    if !effect_holes.is_empty() {
+        writeln!(out, "class EffectHoles(Protocol):").unwrap();
+        writeln!(
+            out,
+            "    \"\"\"Synchronous `effect` implementation holes (local I/O boundary).\"\"\""
+        )
+        .unwrap();
+        for h in &effect_holes {
+            emit_py_hole_method(out, h);
+        }
+        writeln!(out).unwrap();
+    }
+
+    let async_holes: Vec<&HoleDef> = holes
+        .iter()
+        .copied()
+        .filter(|h| h.kind == HoleKind::Effect && h.is_async)
+        .collect();
+    if !async_holes.is_empty() {
+        writeln!(out, "class AsyncHoles(Protocol):").unwrap();
+        writeln!(
+            out,
+            "    \"\"\"Non-blocking `async effect` implementation holes (native `async def`).\"\"\""
+        )
+        .unwrap();
+        for h in &async_holes {
+            emit_py_hole_method(out, h);
+        }
+        writeln!(out).unwrap();
+    }
 }
 
 fn rewrite_py_state_expr(expr: &str, fields: &[Field], prefix: &str) -> String {

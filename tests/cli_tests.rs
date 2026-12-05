@@ -391,3 +391,50 @@ fn cli_inspect_outputs_valid_json() {
     assert!(out_default.status.success());
     assert_eq!(out_default.stdout, out.stdout);
 }
+
+#[test]
+fn cli_test_passes_on_types_and_helpers_only_library_module() {
+    let tmp = std::env::temp_dir().join("specc_cli_types_only_lib");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let spec_path = tmp.join("types.spec");
+    fs::write(
+        &spec_path,
+        r#"
+type PriceMicros = i64;
+type QtyCenti = i64;
+
+type NormalizedQuote {
+    bid_micros: PriceMicros,
+    ask_micros: PriceMicros,
+}
+
+fn is_valid_tick(price_micros: PriceMicros, tick_size_micros: PriceMicros) -> bool =
+    tick_size_micros > 0 && price_micros > 0 && (price_micros % tick_size_micros) == 0;
+"#,
+    )
+    .unwrap();
+
+    let rust_test = specc().arg("test").arg(&spec_path).output().unwrap();
+    assert!(
+        rust_test.status.success(),
+        "specc test failed on types-only library module:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&rust_test.stdout),
+        String::from_utf8_lossy(&rust_test.stderr)
+    );
+
+    let py_test = specc()
+        .args(["test", "--target", "python"])
+        .arg(&spec_path)
+        .output()
+        .unwrap();
+    assert!(
+        py_test.status.success(),
+        "specc test --target python failed on types-only library module:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&py_test.stdout),
+        String::from_utf8_lossy(&py_test.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

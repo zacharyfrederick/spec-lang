@@ -65,7 +65,7 @@ specc std resilience
 | `system` | Struct composing multiple machines with initial states (`new()` + `check_invariants()`) |
 | `invariant` | State, transition (`From -> To`), and `system` invariants (`is Variant`, `forall`, filtered `sum(... where ...)`, `count`) |
 | `fn ... = <expr>;` | Single-expression pure spec helper (`pub fn` / `def`, usable inside `when` guards & `invariant`s) |
-| `fn` / `effect` / `async effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` / `class Holes(Protocol)` |
+| `fn` / `effect` / `async effect` + `implement;` | Pure vs. I/O typed holes compiled into `Holes` plus category-split `PureHoles`, `EffectHoles`, and native async `AsyncHoles` traits/Protocols |
 
 ## Standard Library (`std`)
 

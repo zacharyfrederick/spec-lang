@@ -118,8 +118,15 @@ fn im2_addr(i: u8, vec: u8) -> u16 = ((i as u16) << 8) | (vec as u16);
 
 These compile directly to normal top-level functions (`pub fn` in Rust, `def` in Python) outside `Holes`, and can be called inside `when` guards, `invariant` blocks, and your application code. Anything needing control flow, lookup tables, or external I/O stays behind `implement;`.
 
-### What `async effect` Compiles To
-`specc` does not lock you into a specific Rust async runtime (like `tokio` or `smol`). Instead, `async effect` compiles to a method on `pub trait Holes` annotated with a doc comment flagging it as non-blocking/re-entrant—making the concurrency contract explicit for both human reviewers and LLMs:
+### What Holes & `async effect` Compile To (Unified `Holes` + Category-Split Traits)
+
+`specc` emits **both** the unified `pub trait Holes` (100% backwards-compatible for single-crate projects and `specc build --holes`) **and** category-split traits for each non-empty hole category:
+
+- **`pub trait PureHoles`** — contains only pure `fn ... implement;` methods (zero I/O; can be implemented directly in pure domain or `wasm32` crates).
+- **`pub trait EffectHoles`** — contains only synchronous `effect ... implement;` methods (local storage / synchronous I/O crates).
+- **`#[allow(async_fn_in_trait)] pub trait AsyncHoles`** — contains only `async effect ... implement;` methods compiled to **native Rust 2024 `async fn`** with zero external crate dependencies (runtime-agnostic: works with `tokio`, `smol`, `futures`, or a custom `std::task::Waker`).
+
+If a spec has zero holes in a category, that split trait is omitted so generated files stay clean.
 
 ```rust
 pub trait Holes {
@@ -130,7 +137,28 @@ pub trait Holes {
     /// External `async effect` hole (non-blocking; other events may interleave while in flight).
     fn submit_market_entry_with_stop(&self, plan: EntryPlan, idempotency_key: String) -> Result<u64, String>;
 }
+
+/// Pure `fn` implementation holes (deterministic, zero external I/O).
+pub trait PureHoles {
+    /// Pure `fn` hole (must not perform external I/O).
+    fn build_entry_plan(&self, symbol: String, is_short: bool, equity: f64, entry: f64, stop: f64, risk_pct: f64) -> Result<EntryPlan, String>;
+}
+
+/// Synchronous `effect` implementation holes (local I/O boundary).
+pub trait EffectHoles {
+    /// External `effect` hole (I/O boundary).
+    fn flush_audit_outbox(&self, event_json: String) -> Result<(), String>;
+}
+
+/// Non-blocking `async effect` implementation holes (native Rust 2024 `async fn`).
+#[allow(async_fn_in_trait)]
+pub trait AsyncHoles {
+    /// External `async effect` hole (non-blocking; other events may interleave while in flight).
+    async fn submit_market_entry_with_stop(&self, plan: EntryPlan, idempotency_key: String) -> Result<u64, String>;
+}
 ```
+
+In multi-crate workspaces, each crate implements only the boundary it owns (`PureHoles` in your shared domain/WASM crate, `EffectHoles` in your persistence layer, and `AsyncHoles` in your Tokio/network adapter)—enforced at compile time without pulling async runtimes into pure crates.
 
 ### Driving the Generated System in Rust
 
@@ -164,7 +192,7 @@ Here is how each `spec-lang` construct maps to Python:
 | `transition` + `when` + `invariant` | `transition_position(prev, event, next)` using Python `match` (raises `TransitionError`) |
 | `system` + `atomic` | `@dataclass` with `System.new(...)`, `check_invariants()`, and `atomic` methods |
 | `is Variant` / `forall` / `sum` / `count` | `isinstance(...)`, `all(...)`, `sum(...)` generator expressions |
-| `fn` / `effect` / `async effect` | `class Holes(Protocol)` with native `async def` for `async effect` |
+| `fn` / `effect` / `async effect` | `class Holes(Protocol)` plus category-split `PureHoles`, `EffectHoles`, and `AsyncHoles` (`async def`) |
 
 *(Unlike Rust's move semantics, Python cannot prevent holding a stale reference to `prev` after calling `transition_*`, though `frozen=True` prevents in-place mutation and `pyright`/`mypy` enforces exhaustive `match`.)*
 
