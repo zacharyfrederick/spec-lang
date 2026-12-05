@@ -1,0 +1,11 @@
+[package]
+name = "spec-lang"
+version = "0.1.0"
+edition = "2024"
+description = "A compact Rust-like specification language and v0 compiler for state machines, invariants, and typed LLM holes"
+
+[[bin]]
+name = "specc"
+path = "src/main.rs"
+
+[dependencies]
