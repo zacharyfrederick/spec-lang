@@ -43,66 +43,54 @@ enum CampaignPosition {
     // --- Long lifecycle ---
     EnteringLong { order_qty: u64, original_stop: f64 }
         -> ProtectedLong on EntryFilled
-        -> Flat on EntryCancelled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Flat on EntryCancelled,
 
     ProtectedLong { qty: u64, avg_price: f64, stop_qty: u64, stop_price: f64, stop_version: u64 }
         -> ModifyingLongStop on RequestStopMove
         -> PreReducingLongStop on RequestPartialExit
         -> ClosingLong on RequestFlatten
-        -> Closed on StopFilled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Closed on StopFilled,
 
     ModifyingLongStop { qty: u64, avg_price: f64, target_stop_qty: u64, target_stop_price: f64, version: u64 }
         -> ModifyingLongStop on SupersedeStopMove
-        -> ProtectedLong on StopMoveConfirmed
-        -> NeedsReconcile on BrokerAnomaly,
+        -> ProtectedLong on StopMoveConfirmed,
 
     PreReducingLongStop { qty: u64, exit_qty: u64, target_stop_qty: u64, stop_price: f64, stop_version: u64 }
         -> ExitingLong on StopPreReduced
-        -> ProtectedLong on AbortPartialExit
-        -> NeedsReconcile on BrokerAnomaly,
+        -> ProtectedLong on AbortPartialExit,
 
     ExitingLong { qty: u64, exit_qty: u64, stop_qty: u64, stop_price: f64, stop_version: u64 }
         -> ProtectedLong on PartialExitFilled
-        -> Closed on FullExitFilled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Closed on FullExitFilled,
 
     ClosingLong { qty: u64 }
-        -> Closed on CloseFilled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Closed on CloseFilled,
 
     // --- Short lifecycle ---
     EnteringShort { order_qty: u64, original_stop: f64 }
         -> ProtectedShort on EntryFilled
-        -> Flat on EntryCancelled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Flat on EntryCancelled,
 
     ProtectedShort { qty: u64, avg_price: f64, stop_qty: u64, stop_price: f64, stop_version: u64 }
         -> ModifyingShortStop on RequestStopMove
         -> PreReducingShortStop on RequestPartialExit
         -> ClosingShort on RequestFlatten
-        -> Closed on StopFilled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Closed on StopFilled,
 
     ModifyingShortStop { qty: u64, avg_price: f64, target_stop_qty: u64, target_stop_price: f64, version: u64 }
         -> ModifyingShortStop on SupersedeStopMove
-        -> ProtectedShort on StopMoveConfirmed
-        -> NeedsReconcile on BrokerAnomaly,
+        -> ProtectedShort on StopMoveConfirmed,
 
     PreReducingShortStop { qty: u64, exit_qty: u64, target_stop_qty: u64, stop_price: f64, stop_version: u64 }
         -> ExitingShort on StopPreReduced
-        -> ProtectedShort on AbortPartialExit
-        -> NeedsReconcile on BrokerAnomaly,
+        -> ProtectedShort on AbortPartialExit,
 
     ExitingShort { qty: u64, exit_qty: u64, stop_qty: u64, stop_price: f64, stop_version: u64 }
         -> ProtectedShort on PartialExitFilled
-        -> Closed on FullExitFilled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Closed on FullExitFilled,
 
     ClosingShort { qty: u64 }
-        -> Closed on CloseFilled
-        -> NeedsReconcile on BrokerAnomaly,
+        -> Closed on CloseFilled,
 
     // --- Reconciliation & Terminal ---
     NeedsReconcile { reason: String }
@@ -111,6 +99,9 @@ enum CampaignPosition {
         -> Closed on ReconciledFlat,
 
     Closed -> !,
+
+    // Any non-terminal state can escalate to NeedsReconcile on a broker anomaly
+    * -> NeedsReconcile on BrokerAnomaly,
 }
 
 enum ReconcileState {

@@ -222,13 +222,53 @@ impl Parser {
         }
         self.expect_kind(TokenKind::LBrace)?;
         let mut variants = Vec::new();
+        let mut wildcards = Vec::new();
         while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
-            variants.push(self.parse_variant()?);
+            if self.peek().kind == TokenKind::Star {
+                self.bump();
+                while self.peek().kind == TokenKind::Arrow {
+                    let arrow = self.bump();
+                    let (target, _) = self.expect_ident()?;
+                    self.expect_kw("on")?;
+                    let (event, _) = self.expect_ident()?;
+                    let guard = if self.is_ident("when") {
+                        self.bump();
+                        Some(self.read_expr_until_transition_boundary())
+                    } else {
+                        None
+                    };
+                    wildcards.push(Transition {
+                        target,
+                        event,
+                        guard,
+                        span: arrow.span,
+                    });
+                }
+            } else {
+                variants.push(self.parse_variant()?);
+            }
             if self.peek().kind == TokenKind::Comma {
                 self.bump();
             }
         }
         self.expect_kind(TokenKind::RBrace)?;
+
+        // Expand `* -> Target on Event` onto every non-terminal variant (excluding Target itself)
+        for wc in wildcards {
+            for v in &mut variants {
+                if v.terminal || v.name == wc.target {
+                    continue;
+                }
+                let already_present = v
+                    .transitions
+                    .iter()
+                    .any(|t| t.target == wc.target && t.event == wc.event && t.guard == wc.guard);
+                if !already_present {
+                    v.transitions.push(wc.clone());
+                }
+            }
+        }
+
         Ok(EnumDef {
             name,
             type_params,

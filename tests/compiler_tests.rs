@@ -1429,3 +1429,74 @@ mod ibkr_order_entry_e2e {
         .expect("failed to run ibkr_order_entry test binary");
     assert!(run.success(), "ibkr_order_entry e2e tests failed");
 }
+
+#[test]
+fn wildcard_transitions_apply_to_non_terminal_states_only() {
+    let src = r#"
+enum Turnstile {
+    Locked
+        -> Unlocked on Coin
+        -> Decommissioned on Retire,
+    Unlocked -> Locked on Push,
+    Broken { reason: String } -> Locked on Repair,
+    Decommissioned -> !,
+
+    * -> Broken on Jam,
+}
+"#;
+    let mut rust_code = compile_to_rust(src).expect("wildcard spec should compile");
+    rust_code.push_str(
+        r#"
+#[cfg(test)]
+mod wildcard_tests {
+    use super::*;
+
+    #[test]
+    fn wildcard_hits_locked_and_unlocked_but_not_terminal_or_self() {
+        let b1 = Turnstile::Locked
+            .transition(TurnstileEvent::Jam, Turnstile::Broken { reason: "coin stuck".to_string() })
+            .expect("Locked can Jam");
+        // Broken itself does NOT get a self-loop from `* -> Broken on Jam`
+        assert!(matches!(
+            b1.clone().transition(TurnstileEvent::Jam, Turnstile::Broken { reason: "again".to_string() }),
+            Err(TransitionError::InvalidTransition { .. })
+        ));
+        // Terminal state Decommissioned does NOT get `* -> Broken on Jam`
+        assert!(matches!(
+            Turnstile::Decommissioned.transition(
+                TurnstileEvent::Jam,
+                Turnstile::Broken { reason: "impossible".to_string() },
+            ),
+            Err(TransitionError::InvalidTransition { .. })
+        ));
+        // Unlocked can Jam
+        let b2 = Turnstile::Unlocked
+            .transition(TurnstileEvent::Jam, Turnstile::Broken { reason: "arm stuck".to_string() })
+            .expect("Unlocked can Jam");
+        assert_eq!(b2.state_name(), "Broken");
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("spec_lang_wildcard");
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("turnstile.rs");
+    let bin_path = tmp.join("turnstile_test");
+    fs::write(&rs_path, rust_code).unwrap();
+
+    let status = Command::new("rustc")
+        .arg("--edition=2024")
+        .arg("--test")
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .status()
+        .expect("failed to invoke rustc");
+    assert!(status.success(), "rustc failed on wildcard turnstile");
+
+    let run = Command::new(&bin_path)
+        .status()
+        .expect("failed to run wildcard test binary");
+    assert!(run.success(), "wildcard behavioral tests failed");
+}
