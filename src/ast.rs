@@ -18,6 +18,7 @@ pub enum Item {
     Enum(EnumDef),
     System(SystemDef),
     Invariant(InvariantDef),
+    PureFn(PureFnDef),
     Hole(HoleDef),
 }
 
@@ -130,6 +131,15 @@ pub enum InvariantClause {
 pub enum HoleKind {
     PureFn,
     Effect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PureFnDef {
+    pub name: String,
+    pub params: Vec<Field>,
+    pub ret_ty: String,
+    pub body: String,
+    pub span: Span,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

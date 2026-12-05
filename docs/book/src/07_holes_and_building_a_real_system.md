@@ -107,6 +107,17 @@ async effect submit_market_entry_with_stop(plan: EntryPlan, idempotency_key: Str
     -> Result<u64, String> implement;
 ```
 
+### Single-Expression Pure `fn` Helpers (`= <expr>;`)
+
+For tiny, pure formulas that belong in the specification itself—like hardware bit-math, range checks, or unit conversions—you can write a single-expression `fn` without `implement;`:
+
+```rust
+fn half_carry(a: u8, b: u8) -> bool = ((a & 0x0F) + (b & 0x0F)) > 0x0F;
+fn im2_addr(i: u8, vec: u8) -> u16 = ((i as u16) << 8) | (vec as u16);
+```
+
+These compile directly to normal top-level functions (`pub fn` in Rust, `def` in Python) outside `Holes`, and can be called inside `when` guards, `invariant` blocks, and your application code. Anything needing control flow, lookup tables, or external I/O stays behind `implement;`.
+
 ### What `async effect` Compiles To
 `specc` does not lock you into a specific Rust async runtime (like `tokio` or `smol`). Instead, `async effect` compiles to a method on `pub trait Holes` annotated with a doc comment flagging it as non-blocking/re-entrant—making the concurrency contract explicit for both human reviewers and LLMs:
 

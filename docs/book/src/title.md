@@ -46,10 +46,16 @@ enum Session {
 
 In 10 lines, illegal combinations (like "logged in *and* locked" or "logged in with no `user_id`") simply **cannot exist**.
 
-This helps both humans and LLMs:
-- **You own a compact `.spec` file** (usually 50–200 lines) that fits in your head and can be verified statically.
-- **`specc` + `rustc` enforce the walls** — illegal states won't compile, rules are checked on every transition, and leaf implementation code lives in a separate file (`src/holes.rs`) that cannot bypass the state machine.
-- **LLMs fill only the blanks** — implementing pure math and I/O helpers inside typed holes without drifting from your architecture.
+### Staying Aligned with AI Coding Agents
+
+You don't even have to write every `.spec` by hand. In AI-assisted development, the hard part isn't typing code — it's **reviewing thousands of lines of generated code and keeping the agent aligned on your rules across sessions**.
+
+`spec-lang` acts as an **executable contract between you and the LLM**:
+
+1. **Let the LLM draft the `.spec` first** (usually 50–200 lines).
+2. **Review and refine the `.spec` in minutes** — every state, legal transition, invariant, and side-effect boundary is visible on one screen, so you and the LLM are 100% aligned before implementation begins.
+3. **`specc` locks in your agreement** — illegal states won't compile, invariants are checked on every transition, and leaf implementation code lives in a separate file (`src/holes.rs` or `holes.py`) that cannot bypass the state machine.
+4. **The LLM fills in the typed `implement;` holes** — and any future session can read one compact `.spec` file to immediately recover the exact laws of the system without re-reading the entire codebase.
 
 *(If you're curious about the type theory and formal-methods foundations behind this—sum types, induction, decidability, and affine ownership—see the [Appendix](appendix_math.md).)*
 

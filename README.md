@@ -4,15 +4,18 @@ A compact, Rust-like specification language and zero-dependency v1 compiler (`sp
 
 > **Read the Book:** Start with **[The `spec-lang` Book](docs/book/src/SUMMARY.md)** (`mdbook serve docs/book --open`), or browse **[12+ real-world examples](docs/examples.md)**.
 
-Every primitive listed in this README is parsed, graph-checked, and compiled to standalone Rust.
+Every primitive listed in this README is parsed, graph-checked, and compiled to standalone Rust or Python 3.11+.
 
 ## Why
 
-Instead of prompting an LLM with ambiguous prose and reviewing thousands of lines of imperative code:
+In AI-assisted coding, the bottleneck is no longer writing code — it is **reviewing it and staying aligned**. When an LLM writes 1,500 lines of imperative Python or Rust across ten files, subtle state bugs slip through review, and three prompts later the agent quietly breaks an invariant you agreed on.
 
-1. **Humans own the spec** — states, legal transitions, guards, invariants, and side-effect signatures.
-2. **The compiler (`specc`) checks the graph and generates Rust** — real tagged `enum`s, an `Event` enum, a consuming `transition(self, event, next)` engine with compiled `when` guards and runtime invariant checks, `system` structs with `check_invariants()`, and a `Holes` trait for every `implement;` declaration.
-3. **LLMs fill only the typed holes** — implementing the generated `Holes` trait in a separate file, physically unable to bypass the state machine or mutate private state.
+`spec-lang` turns the `.spec` file into an **executable contract between you and the LLM**, optimized for fast human reading and strict compiler enforcement:
+
+1. **The LLM drafts the `.spec` (or you write it together)** — usually 50–200 lines covering states, legal transitions, guards, invariants, and side-effect signatures.
+2. **You read and edit the spec in minutes, not hours** — every legal state, edge case, and rule is right in front of you in plain sight, so you and the LLM are always aligned before any implementation code is written.
+3. **`specc` locks in the agreement** — checks the graph, model-checks finite systems (`specc verify`), and compiles the spec into standalone **Rust** or **Python 3.11+** (`enum`/dataclass states, `Event` types, guarded transitions, runtime invariant checks, `system` structs, and a `Holes` trait/Protocol).
+4. **The LLM fills only the typed `implement;` holes** — implementing pure logic and I/O in a separate file, unable to bypass the state machine or drift from the invariants. And in future sessions, any new agent can read one short `.spec` file to immediately understand the laws of the system.
 
 ## Quickstart
 
@@ -37,6 +40,9 @@ specc test --target python examples/ibkr_order_entry/order_entry.spec
 specc build examples/webhook_retrying.spec -o src/gen_spec.rs --holes src/holes.rs
 specc build examples/webhook_retrying.spec --target python -o gen_spec.py --holes holes.py
 
+# Verify a generated file matches its .spec and was not manually edited (dual spec-hash + body-hash)
+specc build --check examples/webhook_retrying.spec -o src/gen_spec.rs
+
 # Browse embedded std:: modules
 specc std
 specc std resilience
@@ -54,7 +60,8 @@ specc std resilience
 | `when` | Guard condition compiled into `transition()` |
 | `system` | Struct composing multiple machines with initial states (`new()` + `check_invariants()`) |
 | `invariant` | State, transition (`From -> To`), and `system` invariants (`is Variant`, `forall`, filtered `sum(... where ...)`, `count`) |
-| `fn` / `effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` |
+| `fn ... = <expr>;` | Single-expression pure spec helper (`pub fn` / `def`, usable inside `when` guards & `invariant`s) |
+| `fn` / `effect` / `async effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` / `class Holes(Protocol)` |
 
 ## Standard Library (`std`)
 

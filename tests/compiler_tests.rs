@@ -469,6 +469,158 @@ mod behavioral_tests {
 "#,
                 );
             }
+            "fleet_deploy" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_fleet_min_live_lease_and_health_probe_guards() {
+        let cfg = DeployConfig {
+            app_name: "web".to_string(),
+            image: "app:v2".to_string(),
+            health_path: "/healthz".to_string(),
+            min_live: 2,
+        };
+        let mut nodes = std::collections::BTreeMap::new();
+        for host in ["web-1", "web-2", "web-3"] {
+            nodes.insert(
+                host.to_string(),
+                NodeRollout::Live {
+                    version: 1,
+                    container_id: format!("{host}-v1"),
+                    port: 8080,
+                },
+            );
+        }
+
+        // All 3 live without holding deploy_lock is valid
+        let mut fleet = FleetDeploy::new(
+            cfg,
+            Lease::Unlocked { last_token: 0 },
+            nodes,
+        )
+        .expect("initial all-live fleet valid");
+
+        // Starting an upgrade on web-1 while deploy_lock is Unlocked violates fleet invariant
+        let ctx1 = UpgradeCtx {
+            old_version: 1,
+            old_container_id: "web-1-v1".to_string(),
+            old_port: 8080,
+            target_version: 2,
+        };
+        let n1 = fleet.nodes.remove("web-1").unwrap();
+        let n1 = n1
+            .transition(
+                NodeRolloutEvent::StartUpgrade,
+                NodeRollout::Pulling { ctx: ctx1.clone() },
+            )
+            .expect("pulling valid");
+        fleet.nodes.insert("web-1".to_string(), n1);
+        assert!(fleet.check_invariants().is_err());
+
+        // Acquiring the deploy lease restores the fleet invariant (2 of 3 still Live >= min_live)
+        fleet.deploy_lock = fleet
+            .deploy_lock
+            .transition(
+                LeaseEvent::Acquire,
+                Lease::Held {
+                    owner: "ci-1".to_string(),
+                    fencing_token: 1,
+                    ttl_ms: 30_000,
+                },
+            )
+            .expect("lease acquired");
+        assert!(fleet.check_invariants().is_ok());
+
+        // Taking a second node out of Live drops below min_live (1 < 2)
+        let n2 = fleet.nodes.remove("web-2").unwrap();
+        let n2 = n2
+            .transition(
+                NodeRolloutEvent::StartUpgrade,
+                NodeRollout::Pulling {
+                    ctx: UpgradeCtx {
+                        old_version: 1,
+                        old_container_id: "web-2-v1".to_string(),
+                        old_port: 8080,
+                        target_version: 2,
+                    },
+                },
+            )
+            .expect("pulling valid");
+        fleet.nodes.insert("web-2".to_string(), n2);
+        assert!(fleet.check_invariants().is_err());
+
+        // Blue/green port collision on StartingNew is rejected
+        let n1 = fleet.nodes.remove("web-1").unwrap();
+        assert!(n1
+            .clone()
+            .transition(
+                NodeRolloutEvent::ImagePulled,
+                NodeRollout::StartingNew {
+                    ctx: ctx1.clone(),
+                    new_container_id: "web-1-v2".to_string(),
+                    new_port: 8080,
+                },
+            )
+            .is_err());
+
+        // Switching traffic before 3 healthy probes fails guard
+        let hc = NodeRollout::HealthChecking {
+            ctx: ctx1.clone(),
+            new_container_id: "web-1-v2".to_string(),
+            new_port: 8081,
+            healthy_probes: 2,
+        };
+        assert_eq!(
+            hc.transition(
+                NodeRolloutEvent::HealthConfirmed,
+                NodeRollout::SwitchingTraffic {
+                    ctx: ctx1,
+                    new_container_id: "web-1-v2".to_string(),
+                    new_port: 8081,
+                },
+            ),
+            Err(TransitionError::GuardFailed("healthy_probes >= 3"))
+        );
+    }
+}
+"#,
+                );
+            }
+            "z80_cpu" => {
+                rust_code.push_str(
+                    r#"
+#[cfg(test)]
+mod behavioral_tests {
+    use super::*;
+
+    #[test]
+    fn pure_alu_helpers_and_atomic_dma_handoff_work() {
+        assert!(half_carry(0x0F, 0x01));
+        assert!(!half_carry(0x01, 0x02));
+        assert_eq!(im2_addr(0x80, 0x24), 0x8024);
+        assert!(is_zero(0));
+        assert!(!is_zero(1));
+        assert!(is_negative(0x80));
+        assert!(!is_negative(0x7F));
+
+        let mut cpu = Z80Control::new().expect("initial Reset + CpuOwned valid");
+        cpu.release_reset().expect("reset released");
+        assert_eq!(cpu.cycle, CpuCycle::FetchM1);
+        cpu.grant_dma_from_fetch().expect("atomic DMA grant valid");
+        assert_eq!(cpu.bus, BusState::DmaGranted);
+        assert_eq!(cpu.cycle, CpuCycle::BusIdle);
+        cpu.release_dma().expect("atomic DMA release valid");
+        assert_eq!(cpu.bus, BusState::CpuOwned);
+        assert_eq!(cpu.cycle, CpuCycle::FetchM1);
+    }
+}
+"#,
+                );
+            }
             "api_gateway" => {
                 rust_code.push_str(
                     r#"
@@ -1628,4 +1780,102 @@ except TransitionError as e:
         "python3 failed on ibkr_order_entry.py:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+#[test]
+fn pure_expression_fns_work_in_rust_and_python_including_guards() {
+    let tmp = std::env::temp_dir().join("specc_pure_fn_test");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Verify examples/z80_cpu.spec in Python (bitwise ops, hex literals, `as u16` cast stripping)
+    let z80_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/z80_cpu.spec");
+    let mut z80_py = compile_file_to_python(&z80_path).expect("z80_cpu python codegen");
+    z80_py.push_str(
+        r#"
+assert half_carry(0x0F, 0x01) is True
+assert half_carry(0x01, 0x02) is False
+assert im2_addr(0x80, 0x24) == 0x8024
+assert is_zero(0) is True
+assert is_zero(42) is False
+assert is_negative(0x80) is True
+assert is_negative(0x7F) is False
+
+cpu = Z80Control.new()
+cpu.release_reset()
+cpu.grant_dma_from_fetch()
+assert isinstance(cpu.bus, BusStateDmaGranted)
+assert isinstance(cpu.cycle, CpuCycleBusIdle)
+cpu.release_dma()
+assert isinstance(cpu.bus, BusStateCpuOwned)
+assert isinstance(cpu.cycle, CpuCycleFetchM1)
+"#,
+    );
+    let z80_py_path = tmp.join("z80_cpu.py");
+    fs::write(&z80_py_path, z80_py).unwrap();
+    let py_out = Command::new("python3").arg(&z80_py_path).output().unwrap();
+    assert!(
+        py_out.status.success(),
+        "python3 failed on z80_cpu.py:\n{}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+
+    // 2. Verify a pure `fn` can be called directly inside `when` guards and `invariant`s (Rust + Python)
+    let spec = r#"
+fn in_range(v: u64, lo: u64, hi: u64) -> bool = v >= lo && v <= hi;
+
+enum Thermostat {
+    Off -> Heating on PowerOn,
+    Heating { temp_c: u64 }
+        -> Heating on Adjust when in_range(temp_c, 15, 30)
+        -> Off on PowerOff,
+}
+
+invariant Thermostat {
+    Heating {
+        in_range(temp_c, 15, 30);
+    }
+}
+"#;
+    let mut rs = compile_to_rust(spec).expect("thermostat rust codegen");
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod pure_fn_guard_tests {
+    use super::*;
+
+    #[test]
+    fn guard_and_invariant_call_pure_fn() {
+        assert!(in_range(20, 15, 30));
+        assert!(!in_range(50, 15, 30));
+        let h = Thermostat::Off
+            .transition(ThermostatEvent::PowerOn, Thermostat::Heating { temp_c: 22 })
+            .expect("22 in range");
+        assert!(h
+            .clone()
+            .transition(ThermostatEvent::Adjust, Thermostat::Heating { temp_c: 40 })
+            .is_err());
+    }
+}
+"#,
+    );
+    let rs_path = tmp.join("thermostat.rs");
+    let bin_path = tmp.join("thermostat_bin");
+    fs::write(&rs_path, rs).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(run.status.success());
+
+    let _ = fs::remove_dir_all(&tmp);
 }

@@ -16,8 +16,11 @@ pub const STD_MODULES: &[&str] = &["resilience", "sync", "flow", "net", "ops"];
 #[derive(Debug, Clone)]
 pub struct LoadedPackage {
     pub root: SpecFile,
+    pub root_source: String,
     /// Map from canonical module key (e.g. `"std::resilience"`, `"self::order"`) to parsed `SpecFile`.
     pub modules: BTreeMap<String, SpecFile>,
+    /// Raw source text for each loaded module, keyed identically to `modules`.
+    pub module_sources: BTreeMap<String, String>,
 }
 
 pub fn std_module_source(name: &str) -> Option<&'static str> {
@@ -34,9 +37,15 @@ pub fn std_module_source(name: &str) -> Option<&'static str> {
 pub fn load_from_source(src: &str, base_dir: Option<&Path>) -> Result<LoadedPackage, Vec<String>> {
     let root = parser::parse(src).map_err(|e| vec![e])?;
     let mut modules = BTreeMap::new();
+    let mut module_sources = BTreeMap::new();
     let mut visiting = HashSet::new();
-    load_imports(&root, base_dir, &mut modules, &mut visiting)?;
-    Ok(LoadedPackage { root, modules })
+    load_imports(&root, base_dir, &mut modules, &mut module_sources, &mut visiting)?;
+    Ok(LoadedPackage {
+        root,
+        root_source: src.to_string(),
+        modules,
+        module_sources,
+    })
 }
 
 pub fn load_from_file(path: &Path) -> Result<LoadedPackage, Vec<String>> {
@@ -65,6 +74,7 @@ fn load_imports(
     file: &SpecFile,
     base_dir: Option<&Path>,
     modules: &mut BTreeMap<String, SpecFile>,
+    module_sources: &mut BTreeMap<String, String>,
     visiting: &mut HashSet<String>,
 ) -> Result<(), Vec<String>> {
     for item in &file.items {
@@ -82,8 +92,9 @@ fn load_imports(
 
         let (dep_src, dep_dir) = resolve_module_source(u, base_dir)?;
         let dep_spec = parser::parse(&dep_src).map_err(|e| vec![format!("in module '{}': {}", key, e)])?;
-        load_imports(&dep_spec, dep_dir.as_deref(), modules, visiting)?;
+        load_imports(&dep_spec, dep_dir.as_deref(), modules, module_sources, visiting)?;
         visiting.remove(&key);
+        module_sources.insert(key.clone(), dep_src);
         modules.insert(key, dep_spec);
     }
     Ok(())

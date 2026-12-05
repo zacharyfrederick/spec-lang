@@ -30,6 +30,10 @@ pub enum TokenKind {
     Minus,     // -
     Star,      // *
     Slash,     // /
+    Percent,   // %
+    Amp,       // &
+    Pipe,      // |
+    Caret,     // ^
     Eof,
 }
 
@@ -117,6 +121,10 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
             '-' => Some(TokenKind::Minus),
             '*' => Some(TokenKind::Star),
             '/' => Some(TokenKind::Slash),
+            '%' => Some(TokenKind::Percent),
+            '&' => Some(TokenKind::Amp),
+            '|' => Some(TokenKind::Pipe),
+            '^' => Some(TokenKind::Caret),
             _ => None,
         };
         if let Some(kind) = single {

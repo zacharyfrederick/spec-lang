@@ -2,6 +2,7 @@ pub mod ast;
 pub mod check;
 pub mod codegen;
 pub mod codegen_python;
+pub mod hash;
 pub mod lexer;
 pub mod loader;
 pub mod parser;

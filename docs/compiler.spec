@@ -106,6 +106,7 @@ fn check_semantics(pkg: LoadedPackage) -> Result<Ir, Vec<Diagnostic>> implement;
 fn model_check(ir: Ir) -> Result<ProofReport, Trace> implement;
 fn codegen_rust(ir: Ir) -> Scaffold implement;
 fn codegen_python(ir: Ir) -> Scaffold implement;
+fn verify_generated_sync(pkg: LoadedPackage, generated: Code) -> Result<(), Diagnostic> implement;
 fn slice_ir(ir: Ir, id: HoleId) -> IrSlice implement;
 
 // Non-blocking external synthesis & verification stages

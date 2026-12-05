@@ -90,7 +90,7 @@ impl Parser {
             } else if self.is_ident("invariant") {
                 items.push(Item::Invariant(self.parse_invariant()?));
             } else if self.is_ident("fn") {
-                items.push(Item::Hole(self.parse_hole(HoleKind::PureFn, false)?));
+                items.push(self.parse_fn_or_hole()?);
             } else if self.is_ident("async") {
                 self.bump();
                 items.push(Item::Hole(self.parse_hole(HoleKind::Effect, true)?));
@@ -323,13 +323,23 @@ impl Parser {
 
     fn read_expr_until_transition_boundary(&mut self) -> String {
         let mut parts = Vec::new();
-        while !self.at_eof()
-            && !matches!(
-                self.peek().kind,
-                TokenKind::Comma | TokenKind::Arrow | TokenKind::RBrace | TokenKind::Semi
-            )
-        {
-            parts.push(self.bump().lexeme);
+        let mut paren_depth: usize = 0;
+        while !self.at_eof() {
+            if paren_depth == 0
+                && matches!(
+                    self.peek().kind,
+                    TokenKind::Comma | TokenKind::Arrow | TokenKind::RBrace | TokenKind::Semi
+                )
+            {
+                break;
+            }
+            let tok = self.bump();
+            if tok.kind == TokenKind::LParen {
+                paren_depth += 1;
+            } else if tok.kind == TokenKind::RParen {
+                paren_depth = paren_depth.saturating_sub(1);
+            }
+            parts.push(tok.lexeme);
         }
         format_expr_tokens(&parts)
     }
@@ -462,6 +472,63 @@ impl Parser {
         Ok(exprs)
     }
 
+    fn parse_fn_or_hole(&mut self) -> Result<Item, String> {
+        let span = self.expect_kw("fn")?;
+        let (name, _) = self.expect_ident()?;
+        self.expect_kind(TokenKind::LParen)?;
+        let mut params = Vec::new();
+        while self.peek().kind != TokenKind::RParen && !self.at_eof() {
+            let (pname, _) = self.expect_ident()?;
+            self.expect_kind(TokenKind::Colon)?;
+            let ty = self.parse_type_expr()?;
+            params.push(Field { name: pname, ty });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            }
+        }
+        self.expect_kind(TokenKind::RParen)?;
+        let ret_ty = if self.peek().kind == TokenKind::Arrow {
+            self.bump();
+            Some(self.parse_type_expr()?)
+        } else {
+            None
+        };
+        if self.peek().kind == TokenKind::Eq {
+            self.bump();
+            let Some(ret_ty) = ret_ty else {
+                return Err(format!(
+                    "Pure function '{}' at {}:{} must declare a return type (`-> Type = <expr>;`)",
+                    name, span.line, span.col
+                ));
+            };
+            let body = self.read_expr_until_semi()?;
+            if body.trim().is_empty() {
+                return Err(format!(
+                    "Pure function '{}' at {}:{} has an empty expression body",
+                    name, span.line, span.col
+                ));
+            }
+            Ok(Item::PureFn(PureFnDef {
+                name,
+                params,
+                ret_ty,
+                body,
+                span,
+            }))
+        } else {
+            self.expect_kw("implement")?;
+            self.expect_kind(TokenKind::Semi)?;
+            Ok(Item::Hole(HoleDef {
+                kind: HoleKind::PureFn,
+                is_async: false,
+                name,
+                params,
+                ret_ty,
+                span,
+            }))
+        }
+    }
+
     fn parse_hole(&mut self, kind: HoleKind, is_async: bool) -> Result<HoleDef, String> {
         let span = match kind {
             HoleKind::PureFn => self.expect_kw("fn")?,
@@ -510,7 +577,9 @@ fn format_expr_tokens(parts: &[String]) -> String {
                 || tok == ")"
                 || (tok == "(" && prev.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))
                 || prev == "!"
-                || tok == ",";
+                || tok == ","
+                || (prev == "<" && tok == "<")
+                || (prev == ">" && tok == ">");
             if !no_space {
                 out.push(' ');
             }

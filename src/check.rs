@@ -76,6 +76,9 @@ fn check_file_with_modules(
                         Item::System(s) if &s.name == name => {
                             found = true;
                         }
+                        Item::PureFn(f) if &f.name == name => {
+                            found = true;
+                        }
                         _ => {}
                     }
                 }

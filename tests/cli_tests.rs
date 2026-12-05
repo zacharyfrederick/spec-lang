@@ -114,10 +114,25 @@ fn cli_new_scaffolds_working_cargo_project() {
         String::from_utf8_lossy(&created.stderr)
     );
     assert!(tmp.join("app.spec").exists());
+    assert!(tmp.join("CLAUDE.md").exists());
     assert!(tmp.join("Cargo.toml").exists());
     assert!(tmp.join("src/gen_spec.rs").exists());
     assert!(tmp.join("src/holes.rs").exists());
     assert!(tmp.join("src/main.rs").exists());
+
+    // Scaffolded gen_spec.rs must pass `specc build --check` out of the box
+    let sync_ok = specc()
+        .args(["build", "--check"])
+        .arg(tmp.join("app.spec"))
+        .arg("-o")
+        .arg(tmp.join("src/gen_spec.rs"))
+        .output()
+        .unwrap();
+    assert!(
+        sync_ok.status.success(),
+        "specc build --check failed on freshly scaffolded project: {}",
+        String::from_utf8_lossy(&sync_ok.stderr)
+    );
 
     // Verify the scaffolded Cargo crate compiles and passes `cargo test` out of the box
     let cargo_test = Command::new("cargo")
@@ -188,4 +203,97 @@ fn cli_verify_catches_traffic_light_counterexample_and_verifies_safe_spec() {
         "specc test --target python failed: {}",
         String::from_utf8_lossy(&py_test.stderr)
     );
+}
+
+#[test]
+fn cli_build_check_detects_manual_edits_and_stale_specs() {
+    let tmp = std::env::temp_dir().join("specc_cli_build_check");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let spec_path = tmp.join("app.spec");
+    let out_rs = tmp.join("gen_spec.rs");
+    let out_py = tmp.join("gen_spec.py");
+
+    let spec_v1 = "enum Gate {\n    Closed -> Open on Unlock,\n    Open -> Closed on Lock,\n}\n";
+    fs::write(&spec_path, spec_v1).unwrap();
+
+    // Build both Rust and Python targets
+    assert!(specc()
+        .arg("build")
+        .arg(&spec_path)
+        .arg("-o")
+        .arg(&out_rs)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    assert!(specc()
+        .args(["build", "--target", "python"])
+        .arg(&spec_path)
+        .arg("-o")
+        .arg(&out_py)
+        .output()
+        .unwrap()
+        .status
+        .success());
+
+    // 1. Both pass --check when in sync
+    let ok_rs = specc()
+        .args(["build", "--check"])
+        .arg(&spec_path)
+        .arg("-o")
+        .arg(&out_rs)
+        .output()
+        .unwrap();
+    assert!(ok_rs.status.success(), "{}", String::from_utf8_lossy(&ok_rs.stderr));
+    assert!(String::from_utf8_lossy(&ok_rs.stdout).contains("ok (in sync)"));
+
+    let ok_py = specc()
+        .args(["build", "--check", "--target", "python"])
+        .arg(&spec_path)
+        .arg("-o")
+        .arg(&out_py)
+        .output()
+        .unwrap();
+    assert!(ok_py.status.success(), "{}", String::from_utf8_lossy(&ok_py.stderr));
+
+    // 2. Hand-editing gen_spec.rs is caught as ManuallyModified
+    let mut rs_content = fs::read_to_string(&out_rs).unwrap();
+    rs_content.push_str("\n// sneaky manual edit\n");
+    fs::write(&out_rs, rs_content).unwrap();
+
+    let tampered = specc()
+        .args(["build", "--check"])
+        .arg(&spec_path)
+        .arg("-o")
+        .arg(&out_rs)
+        .output()
+        .unwrap();
+    assert!(!tampered.status.success());
+    assert!(
+        String::from_utf8_lossy(&tampered.stderr).contains("manually modified"),
+        "stderr was: {}",
+        String::from_utf8_lossy(&tampered.stderr)
+    );
+
+    // 3. Editing app.spec without rebuilding is caught as StaleSpec (on Python file)
+    let spec_v2 = "enum Gate {\n    Closed -> Open on Unlock,\n    Open -> Closed on Lock,\n    Jammed -> Closed on Reset,\n    * -> Jammed on Fault,\n}\n";
+    fs::write(&spec_path, spec_v2).unwrap();
+
+    let stale = specc()
+        .args(["build", "--check", "--target", "python"])
+        .arg(&spec_path)
+        .arg("-o")
+        .arg(&out_py)
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(
+        String::from_utf8_lossy(&stale.stderr).contains("out of date"),
+        "stderr was: {}",
+        String::from_utf8_lossy(&stale.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
 }
