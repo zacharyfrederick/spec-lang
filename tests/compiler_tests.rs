@@ -1283,7 +1283,6 @@ mod ibkr_order_entry_e2e {
             BrokerSymbol {
                 symbol: "NVDA".to_string(),
                 broker_qty: 100,
-                subscribed: true,
                 subscription: Subscription::Live { watchers: 2, last_seq: 1 },
                 quote: VersionedCache::Empty,
                 position_cache: VersionedCache::Empty,
@@ -1293,8 +1292,7 @@ mod ibkr_order_entry_e2e {
             "TSLA".to_string(),
             BrokerSymbol {
                 symbol: "TSLA".to_string(),
-                broker_qty: 50,
-                subscribed: true,
+                broker_qty: 500, // large surplus on TSLA must NOT mask over-protection on NVDA!
                 subscription: Subscription::Live { watchers: 1, last_seq: 1 },
                 quote: VersionedCache::Empty,
                 position_cache: VersionedCache::Empty,
@@ -1357,15 +1355,26 @@ mod ibkr_order_entry_e2e {
         .expect("multi-campaign Long+Short book passes all Map invariants");
         assert_eq!(app.check_invariants(), Ok(()));
 
-        // Exceeding max_data_lines is caught by `count(b in broker_symbols where b.subscribed) <= max_data_lines`
+        // Exceeding max_data_lines is caught using `!(b.subscription is Unsubscribed)` (no shadow bool!)
         app.max_data_lines = 1;
         assert_eq!(
             app.check_invariants(),
             Err(TransitionError::InvariantViolation(
-                "count(b in broker_symbols where b.subscribed) <= max_data_lines"
+                "count(b in broker_symbols where !(b.subscription is Unsubscribed)) <= max_data_lines"
             ))
         );
         app.max_data_lines = 2;
+
+        // Per-ticker over-protection: shrink NVDA broker_qty to 90 while NVDA campaigns total 100
+        // (even though TSLA has 500 shares!) -> caught by nested `forall` + filtered `sum`!
+        app.broker_symbols.get_mut("NVDA").unwrap().broker_qty = 90;
+        assert_eq!(
+            app.check_invariants(),
+            Err(TransitionError::InvariantViolation(
+                "forall b in broker_symbols { sum(c in campaigns where c.symbol == b.symbol => c.live_stop_qty + c.open_exit_qty) <= b.broker_qty }"
+            ))
+        );
+        app.broker_symbols.get_mut("NVDA").unwrap().broker_qty = 100;
 
         // Over-protecting one NVDA campaign is immediately caught by the compiled `forall` invariant
         app.campaigns.get_mut("nvda-swing-1").unwrap().live_stop_qty = 60;

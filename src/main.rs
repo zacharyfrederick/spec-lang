@@ -6,7 +6,7 @@ use std::process::{self, Command};
 use spec_lang::ast::Item;
 use spec_lang::codegen::{generate_holes_scaffold, generate_rust_package};
 use spec_lang::loader::{STD_MODULES, std_module_source};
-use spec_lang::{check_file, compile_file_to_rust};
+use spec_lang::{check_file, compile_file_to_rust, verify_file};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -25,6 +25,7 @@ fn main() {
             println!("specc {}", VERSION);
         }
         "check" => cmd_check(&args[1..]),
+        "verify" => cmd_verify(&args[1..]),
         "build" => cmd_build(&args[1..]),
         "test" => cmd_test(&args[1..]),
         "new" => cmd_new(&args[1..]),
@@ -46,6 +47,7 @@ USAGE:
 
 COMMANDS:
     check <path>...            Validate one or more .spec files or directories
+    verify <path>...           Model-check finite systems & print counterexample traces
     build <file.spec> [OPTS]   Compile a .spec file to standalone Rust
                                  -o <out.rs>       Write generated Rust to file (default: stdout)
                                  --holes <file.rs> Scaffold starter `impl Holes` (no overwrite)
@@ -121,6 +123,80 @@ fn cmd_check(args: &[String]) {
 
     if failed > 0 {
         eprintln!("\ncheck failed: {}/{} spec(s) had errors", failed, files.len());
+        process::exit(1);
+    }
+}
+
+fn cmd_verify(args: &[String]) {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc verify <file.spec | dir>...");
+        return;
+    }
+    let files = collect_spec_files(args);
+    let mut failed = 0;
+
+    for input in &files {
+        match verify_file(input) {
+            Ok(report) => {
+                for d in &report.deadlocks {
+                    eprintln!("deadlock [{}]: {}", input.display(), d);
+                }
+                for sys in &report.systems {
+                    if let Some(ce) = &sys.counterexample {
+                        eprintln!(
+                            "COUNTEREXAMPLE [{}] in system `{}`:",
+                            input.display(),
+                            ce.system
+                        );
+                        eprintln!("  violated invariant: {}", ce.invariant);
+                        let init_s: Vec<String> = ce
+                            .initial
+                            .iter()
+                            .map(|(k, v)| format!("{}: {}", k, v))
+                            .collect();
+                        eprintln!("  initial: {{ {} }}", init_s.join(", "));
+                        for (idx, step) in ce.trace.iter().enumerate() {
+                            eprintln!(
+                                "  step {}:  {}.{} -> {}",
+                                idx + 1,
+                                step.field,
+                                step.event,
+                                step.next_state
+                            );
+                        }
+                        let reached_s: Vec<String> = ce
+                            .reached
+                            .iter()
+                            .map(|(k, v)| format!("{}: {}", k, v))
+                            .collect();
+                        eprintln!("  reached: {{ {} }}", reached_s.join(", "));
+                    } else {
+                        println!(
+                            "verified: {} system `{}` ({} reachable states, 0 violations)",
+                            input.display(),
+                            sys.system,
+                            sys.states_explored
+                        );
+                    }
+                }
+                if report.systems.is_empty() && report.deadlocks.is_empty() {
+                    println!("verified: {} (0 deadlocks)", input.display());
+                }
+                if report.has_failures() {
+                    failed += 1;
+                }
+            }
+            Err(errs) => {
+                failed += 1;
+                for e in errs {
+                    eprintln!("error [{}]: {}", input.display(), e);
+                }
+            }
+        }
+    }
+
+    if failed > 0 {
+        eprintln!("\nverify failed: {}/{} spec(s) found violations", failed, files.len());
         process::exit(1);
     }
 }

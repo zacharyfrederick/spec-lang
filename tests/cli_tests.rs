@@ -134,3 +134,23 @@ fn cli_new_scaffolds_working_cargo_project() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn cli_verify_catches_traffic_light_counterexample_and_verifies_safe_spec() {
+    let traffic = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/traffic_light.spec");
+    let out = specc().arg("verify").arg(&traffic).output().unwrap();
+    // Independent lights CAN violate !(north_south == Green && east_west == Green) in 1 step!
+    assert!(!out.status.success(), "expected counterexample for uncoordinated TrafficLight");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("COUNTEREXAMPLE"), "stderr was:\n{}", stderr);
+    assert!(stderr.contains("north_south.TimerElapsed -> Green"), "stderr was:\n{}", stderr);
+
+    // Safe single-machine spec passes `specc verify`
+    let pos = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/position.spec");
+    let ok = specc().arg("verify").arg(&pos).output().unwrap();
+    assert!(
+        ok.status.success(),
+        "expected position.spec to verify cleanly: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+}

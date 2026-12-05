@@ -4,11 +4,13 @@ pub mod codegen;
 pub mod lexer;
 pub mod loader;
 pub mod parser;
+pub mod verify;
 
 use std::path::Path;
 
 use check::Diagnostic;
 use loader::LoadedPackage;
+use verify::VerifyReport;
 
 pub fn check_source(src: &str) -> Result<LoadedPackage, Vec<String>> {
     let pkg = loader::load_from_source(src, None)?;
@@ -34,4 +36,14 @@ pub fn compile_to_rust(src: &str) -> Result<String, Vec<String>> {
 pub fn compile_file_to_rust(path: &Path) -> Result<String, Vec<String>> {
     let pkg = check_file(path)?;
     Ok(codegen::generate_rust_package(&pkg))
+}
+
+pub fn verify_source(src: &str) -> Result<VerifyReport, Vec<String>> {
+    let pkg = check_source(src)?;
+    Ok(verify::verify_package(&pkg))
+}
+
+pub fn verify_file(path: &Path) -> Result<VerifyReport, Vec<String>> {
+    let pkg = check_file(path)?;
+    Ok(verify::verify_package(&pkg))
 }

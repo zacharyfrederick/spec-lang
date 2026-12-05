@@ -131,7 +131,6 @@ enum ReconcileState {
 type BrokerSymbol {
     symbol: String,
     broker_qty: u64,
-    subscribed: bool,
     subscription: Subscription,
     quote: VersionedCache<Quote>,
     position_cache: VersionedCache<u64>,

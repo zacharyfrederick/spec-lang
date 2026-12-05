@@ -28,14 +28,11 @@ invariant OrderEntryApp {
     // No individual campaign may have stops + open exits exceeding its own quantity
     forall c in campaigns { c.live_stop_qty + c.open_exit_qty <= c.campaign_qty };
 
-    // Aggregate stop + exit exposure across all campaigns never exceeds total broker shares
-    sum(c in campaigns => c.live_stop_qty + c.open_exit_qty) <= sum(b in broker_symbols => b.broker_qty);
+    // Per-ticker over-protection: sum of stops + open exits across all campaigns on a ticker <= broker shares
+    forall b in broker_symbols { sum(c in campaigns where c.symbol == b.symbol => c.live_stop_qty + c.open_exit_qty) <= b.broker_qty };
 
-    // Zero campaigns may be over-protected
-    count(c in campaigns where c.live_stop_qty + c.open_exit_qty > c.campaign_qty) == 0;
-
-    // Respect IBKR concurrent market-data line cap
-    count(b in broker_symbols where b.subscribed) <= max_data_lines;
+    // Respect IBKR concurrent market-data line cap (no shadow boolean needed!)
+    count(b in broker_symbols where !(b.subscription is Unsubscribed)) <= max_data_lines;
 }
 
 // Pure domain holes (sizing, R-accounting, stop-move math)

@@ -233,9 +233,27 @@ fn emit_file_items(
     }
 
     // 1. Emit `type` definitions
+    let mut type_map: HashMap<&str, &TypeDef> = HashMap::new();
     for item in &file.items {
         if let Item::Type(t) = item {
+            type_map.insert(t.name.as_str(), t);
             emit_type(out, t);
+        }
+    }
+    for item in &file.items {
+        if let Item::Use(u) = item {
+            let key = canonical_module_key(&u.module_path);
+            if let Some(dep) = modules.get(&key) {
+                for name in &u.items {
+                    for dep_item in &dep.items {
+                        if let Item::Type(t) = dep_item {
+                            if &t.name == name {
+                                type_map.insert(t.name.as_str(), t);
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -252,6 +270,22 @@ fn emit_file_items(
         }
     }
 
+    // Also collect all enums from imported modules (with module prefix if not directly in scope)
+    let mut all_enums: HashMap<&str, (&EnumDef, Option<String>)> = enum_map
+        .iter()
+        .map(|(&k, &v)| (k, (v, None)))
+        .collect();
+    for (mod_key, dep) in modules {
+        let mod_ident = rust_mod_ident(mod_key);
+        for dep_item in &dep.items {
+            if let Item::Enum(e) = dep_item {
+                all_enums
+                    .entry(e.name.as_str())
+                    .or_insert((e, Some(mod_ident.clone())));
+            }
+        }
+    }
+
     // 3. Emit `system` structs + constructors + invariant checks
     let mut system_count = 0;
     for item in &file.items {
@@ -261,7 +295,7 @@ fn emit_file_items(
                 .get(s.name.as_str())
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
-            emit_system(out, s, clauses, &enum_map);
+            emit_system(out, s, clauses, &enum_map, &all_enums, &type_map);
         }
     }
 
@@ -489,6 +523,8 @@ fn emit_system(
     s: &SystemDef,
     invariants: &[&InvariantClause],
     enum_map: &HashMap<&str, &EnumDef>,
+    all_enums: &HashMap<&str, (&EnumDef, Option<String>)>,
+    type_map: &HashMap<&str, &TypeDef>,
 ) {
     writeln!(out, "#[derive(Debug, Clone, PartialEq)]").unwrap();
     writeln!(out, "pub struct {} {{", s.name).unwrap();
@@ -538,7 +574,7 @@ fn emit_system(
     .unwrap();
     for clause in invariants {
         if let InvariantClause::Global { expr, .. } = clause {
-            let rewritten = rewrite_system_expr(expr, s, enum_map);
+            let rewritten = rewrite_system_expr(expr, s, enum_map, all_enums, type_map);
             let escaped = expr.replace('\"', "\\\"");
             writeln!(
                 out,
@@ -672,6 +708,8 @@ fn rewrite_system_expr(
     expr: &str,
     s: &SystemDef,
     enum_map: &HashMap<&str, &EnumDef>,
+    all_enums: &HashMap<&str, (&EnumDef, Option<String>)>,
+    type_map: &HashMap<&str, &TypeDef>,
 ) -> String {
     let mut variant_to_enum: HashMap<&str, &str> = HashMap::new();
     let mut field_to_enum: HashMap<&str, &EnumDef> = HashMap::new();
@@ -687,7 +725,26 @@ fn rewrite_system_expr(
         }
     }
 
-    rewrite_system_expr_with_bound(expr, s, &field_to_enum, &variant_to_enum, &[])
+    // Map struct field names to their enum type + optional module prefix (for `b.subscription is Live`)
+    let mut struct_field_to_enum: HashMap<&str, (&EnumDef, Option<String>)> = HashMap::new();
+    for t in type_map.values() {
+        for f in &t.fields {
+            let base_ty = f.ty.split('<').next().unwrap_or(&f.ty);
+            if let Some((e, prefix)) = all_enums.get(base_ty) {
+                struct_field_to_enum.insert(f.name.as_str(), (*e, prefix.clone()));
+            }
+        }
+    }
+
+    rewrite_system_expr_with_bound(
+        expr,
+        s,
+        &field_to_enum,
+        &struct_field_to_enum,
+        all_enums,
+        &variant_to_enum,
+        &[],
+    )
 }
 
 fn collection_iter_method(s: &SystemDef, field_name: &str) -> &'static str {
@@ -703,6 +760,8 @@ fn rewrite_system_expr_with_bound(
     expr: &str,
     s: &SystemDef,
     field_to_enum: &HashMap<&str, &EnumDef>,
+    struct_field_to_enum: &HashMap<&str, (&EnumDef, Option<String>)>,
+    all_enums: &HashMap<&str, (&EnumDef, Option<String>)>,
     variant_to_enum: &HashMap<&str, &str>,
     bound_vars: &[String],
 ) -> String {
@@ -729,6 +788,8 @@ fn rewrite_system_expr_with_bound(
                         &body,
                         s,
                         field_to_enum,
+                        struct_field_to_enum,
+                        all_enums,
                         variant_to_enum,
                         &next_bound,
                     );
@@ -739,23 +800,41 @@ fn rewrite_system_expr_with_bound(
                 }
             }
 
-            // `sum(<var> in <field> => <body>)`
+            // `sum(<var> in <field> [where <pred>] => <body>)`
             if ident == "sum" {
-                if let Some((var, col, body, next_i)) = parse_paren_binder(&chars, i, "=>") {
+                if let Some((var, col, pred, body, next_i)) = parse_sum_binder(&chars, i) {
                     let iter_fn = collection_iter_method(s, &col);
                     let mut next_bound = bound_vars.to_vec();
                     next_bound.push(var.clone());
-                    let inner = rewrite_system_expr_with_bound(
+                    let inner_body = rewrite_system_expr_with_bound(
                         &body,
                         s,
                         field_to_enum,
+                        struct_field_to_enum,
+                        all_enums,
                         variant_to_enum,
                         &next_bound,
                     );
-                    out.push_str(&format!(
-                        "__spec_sum(self.{}.{}().map(|{}| {}))",
-                        col, iter_fn, var, inner
-                    ));
+                    if let Some(pred_str) = pred {
+                        let inner_pred = rewrite_system_expr_with_bound(
+                            &pred_str,
+                            s,
+                            field_to_enum,
+                            struct_field_to_enum,
+                            all_enums,
+                            variant_to_enum,
+                            &next_bound,
+                        );
+                        out.push_str(&format!(
+                            "__spec_sum(self.{}.{}().filter(|{}| {}).map(|{}| {}))",
+                            col, iter_fn, var, inner_pred, var, inner_body
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "__spec_sum(self.{}.{}().map(|{}| {}))",
+                            col, iter_fn, var, inner_body
+                        ));
+                    }
                     active_field_enum = None;
                     i = next_i;
                     continue;
@@ -772,6 +851,8 @@ fn rewrite_system_expr_with_bound(
                         &body,
                         s,
                         field_to_enum,
+                        struct_field_to_enum,
+                        all_enums,
                         variant_to_enum,
                         &next_bound,
                     );
@@ -779,6 +860,60 @@ fn rewrite_system_expr_with_bound(
                         "self.{}.{}().filter(|{}| {}).count()",
                         col, iter_fn, var, inner
                     ));
+                    active_field_enum = None;
+                    i = next_i;
+                    continue;
+                }
+            }
+
+            // Check for `<expr> is <Variant>` pattern (e.g., `b.subscription is Live` or `position is Closed`)
+            if let Some((lhs_path, last_field, var_name, next_i)) =
+                try_parse_is_variant(&ident, &chars, i)
+            {
+                let lhs_rust = if bound_vars.iter().any(|b| b == &ident) {
+                    lhs_path
+                } else if s.fields.iter().any(|f| f.name == ident) {
+                    format!("self.{}", lhs_path)
+                } else {
+                    lhs_path
+                };
+
+                let target_enum: Option<(&EnumDef, Option<&str>)> = field_to_enum
+                    .get(last_field.as_str())
+                    .map(|&e| (e, None))
+                    .or_else(|| {
+                        struct_field_to_enum
+                            .get(last_field.as_str())
+                            .map(|(e, p)| (*e, p.as_deref()))
+                    })
+                    .or_else(|| {
+                        all_enums
+                            .values()
+                            .find(|(e, _)| e.variants.iter().any(|v| v.name == var_name))
+                            .map(|(e, p)| (*e, p.as_deref()))
+                    });
+
+                if let Some((en, mod_prefix)) = target_enum {
+                    let enum_path = match mod_prefix {
+                        Some(m) => format!("{}::{}", m, en.name),
+                        None => en.name.clone(),
+                    };
+                    let has_fields = en
+                        .variants
+                        .iter()
+                        .find(|v| v.name == var_name)
+                        .is_some_and(|v| !v.fields.is_empty());
+                    if has_fields {
+                        out.push_str(&format!(
+                            "matches!({}, {}::{} {{ .. }})",
+                            lhs_rust, enum_path, var_name
+                        ));
+                    } else {
+                        out.push_str(&format!(
+                            "matches!({}, {}::{})",
+                            lhs_rust, enum_path, var_name
+                        ));
+                    }
                     active_field_enum = None;
                     i = next_i;
                     continue;
@@ -821,6 +956,74 @@ fn rewrite_system_expr_with_bound(
         }
     }
     out
+}
+
+fn try_parse_is_variant(
+    first_ident: &str,
+    chars: &[char],
+    mut i: usize,
+) -> Option<(String, String, String, usize)> {
+    let mut path = first_ident.to_string();
+    let mut last_field = first_ident.to_string();
+    while i < chars.len() && chars[i] == '.' {
+        i += 1;
+        let fstart = i;
+        while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+            i += 1;
+        }
+        if i == fstart {
+            return None;
+        }
+        let seg: String = chars[fstart..i].iter().collect();
+        path.push('.');
+        path.push_str(&seg);
+        last_field = seg;
+    }
+    let (kw, next_i) = read_ident_at(chars, i)?;
+    if kw != "is" {
+        return None;
+    }
+    let (variant, end_i) = read_ident_at(chars, next_i)?;
+    Some((path, last_field, variant, end_i))
+}
+
+fn parse_sum_binder(
+    chars: &[char],
+    i: usize,
+) -> Option<(String, String, Option<String>, String, usize)> {
+    let i = skip_ws(chars, i);
+    if i >= chars.len() || chars[i] != '(' {
+        return None;
+    }
+    let mut depth = 1usize;
+    let inner_start = i + 1;
+    let mut j = inner_start;
+    while j < chars.len() && depth > 0 {
+        if chars[j] == '(' {
+            depth += 1;
+        } else if chars[j] == ')' {
+            depth -= 1;
+        }
+        j += 1;
+    }
+    if depth != 0 {
+        return None;
+    }
+    let inner: String = chars[inner_start..j - 1].iter().collect();
+    let (head, body) = inner.split_once("=>")?;
+    let (col_part, pred) = if let Some((left, right)) = head.split_once(" where ") {
+        (left, Some(right.trim().to_string()))
+    } else {
+        (head, None)
+    };
+    let head_chars: Vec<char> = col_part.chars().collect();
+    let (var, hi) = read_ident_at(&head_chars, 0)?;
+    let (in_kw, hi) = read_ident_at(&head_chars, hi)?;
+    if in_kw != "in" {
+        return None;
+    }
+    let (col, _) = read_ident_at(&head_chars, hi)?;
+    Some((var, col, pred, body.trim().to_string(), j))
 }
 
 fn skip_ws(chars: &[char], mut i: usize) -> usize {

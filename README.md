@@ -24,6 +24,9 @@ specc new my-app && cd my-app && cargo test
 # Validate a file or an entire directory of specs
 specc check examples/
 
+# Static BFS model-check (prints shortest counterexample trace if an invariant can be broken!)
+specc verify examples/traffic_light.spec
+
 # Compile + run rustc --test in one command
 specc test examples/api_gateway.spec
 
@@ -46,7 +49,7 @@ specc std resilience
 | `on` | Event that triggers a transition |
 | `when` | Guard condition compiled into `transition()` |
 | `system` | Struct composing multiple machines with initial states (`new()` + `check_invariants()`) |
-| `invariant` | State, transition (`From -> To`), and `system`-level invariants (including `forall`, `sum`, and `count` over `Map`/`Vec`) |
+| `invariant` | State, transition (`From -> To`), and `system` invariants (`is Variant`, `forall`, filtered `sum(... where ...)`, `count`) |
 | `fn` / `effect` + `implement;` | Pure vs. I/O typed holes compiled into `pub trait Holes` |
 
 ## Standard Library (`std`)
