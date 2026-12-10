@@ -762,13 +762,15 @@ fn readme_golden_example_matches_snapshot_and_passes_behavior_tests() {
         fs::create_dir_all(golden_path.parent().unwrap()).unwrap();
         fs::write(&golden_path, &generated).unwrap();
     } else {
-        let expected = fs::read_to_string(&golden_path).unwrap_or_else(|e| {
-            panic!(
-                "missing golden file {} ({}); run UPDATE_GOLDEN=1 cargo test",
-                golden_path.display(),
-                e
-            )
-        });
+        let expected = fs::read_to_string(&golden_path)
+            .unwrap_or_else(|e| {
+                panic!(
+                    "missing golden file {} ({}); run UPDATE_GOLDEN=1 cargo test",
+                    golden_path.display(),
+                    e
+                )
+            })
+            .replace("\r\n", "\n");
         assert_eq!(
             generated, expected,
             "generated Rust drifted from tests/golden/readme_example.rs; run UPDATE_GOLDEN=1 cargo test if intentional"
@@ -2807,7 +2809,9 @@ fn atomic_wildcards_and_require_guards_verify_and_e2e() {
     assert!(report.systems[0].states_explored >= 10);
 
     // 2. Removing `require focus == ShortcutsActive;` from `ArmInterlock` produces a counterexample
-    let interlock_src = fs::read_to_string(&interlock_path).unwrap();
+    let interlock_src = fs::read_to_string(&interlock_path)
+        .unwrap()
+        .replace("\r\n", "\n");
     let buggy_src = interlock_src.replacen("        require focus == ShortcutsActive;\n", "", 1);
     assert_ne!(interlock_src, buggy_src);
     let buggy_path = tmp.join("buggy_interlock.spec");
