@@ -3363,21 +3363,25 @@ assert ok.role == OrderRole.PartialExit
 
     // Inspect JSON exposes `type_unions` and transition `event`
     let json_text = inspect_file_json(&main_path).expect("inspect main.spec");
-    let py_check = Command::new("python3")
+    let mut py_child = Command::new("python3")
         .args([
             "-c",
             r#"
 import json, sys
-d = json.loads(sys.argv[1])
+d = json.load(sys.stdin)
 assert any(u["name"] == "OrderRole" and u["variants"] == ["Entry", "ProtectiveStop", "PartialExit"] for u in d["type_unions"])
 clauses = d["invariants"][0]["clauses"]
 events = {c["event"] for c in clauses if c["kind"] == "transition"}
 assert events == {"PartialFill", "UserCancel", "SystemCancel"}
 "#,
-            &json_text,
         ])
-        .output()
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .unwrap();
+    std::io::Write::write_all(py_child.stdin.as_mut().unwrap(), json_text.as_bytes()).unwrap();
+    let py_check = py_child.wait_with_output().unwrap();
     assert!(
         py_check.status.success(),
         "inspect JSON check failed:\n{}\njson:\n{}",

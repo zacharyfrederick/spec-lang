@@ -2699,14 +2699,12 @@ fn collection_element_enum<'a>(
             }
         }
         inner[split_idx? + 1..].trim()
-    } else if let Some(inner) = resolved_ty
-        .strip_prefix("Vec<")
-        .or_else(|| resolved_ty.strip_prefix("Set<"))
-        .and_then(|r| r.strip_suffix('>'))
-    {
-        inner.trim()
     } else {
-        return None;
+        resolved_ty
+            .strip_prefix("Vec<")
+            .or_else(|| resolved_ty.strip_prefix("Set<"))
+            .and_then(|r| r.strip_suffix('>'))?
+            .trim()
     };
     let resolved_elem = resolve_alias_ty(elem_ty, type_aliases);
     let base_ty = resolved_elem
@@ -3187,15 +3185,11 @@ fn uses_type(file: &SpecFile, name: &str) -> bool {
                     return true;
                 }
             }
-            Item::Hole(h) => {
+            Item::Hole(h)
                 if h.params.iter().any(|p| p.ty.contains(&needle))
-                    || h.ret_ty
-                        .as_ref()
-                        .map(|r| r.contains(&needle))
-                        .unwrap_or(false)
-                {
-                    return true;
-                }
+                    || h.ret_ty.as_ref().is_some_and(|r| r.contains(&needle)) =>
+            {
+                return true;
             }
             _ => {}
         }

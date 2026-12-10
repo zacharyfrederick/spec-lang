@@ -1,9 +1,27 @@
 use std::fs;
+use std::io::Write;
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
 
 fn specc() -> Command {
     Command::new(env!("CARGO_BIN_EXE_specc"))
+}
+
+fn run_python_with_stdin(script: &str, stdin_data: &str) -> Output {
+    let mut child = Command::new("python3")
+        .args(["-c", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(stdin_data.as_bytes())
+        .unwrap();
+    child.wait_with_output().unwrap()
 }
 
 #[test]
@@ -419,14 +437,10 @@ fn cli_inspect_outputs_valid_json() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let py = Command::new("python3")
-        .args([
-            "-c",
-            "import json, sys; d = json.loads(sys.argv[1]); assert d['machines'][0]['name'] == 'TrafficLight'; assert len(d['systems'][0]['atomics']) == 4",
-            &stdout,
-        ])
-        .output()
-        .unwrap();
+    let py = run_python_with_stdin(
+        "import json, sys; d = json.load(sys.stdin); assert d['machines'][0]['name'] == 'TrafficLight'; assert len(d['systems'][0]['atomics']) == 4",
+        &stdout,
+    );
     assert!(
         py.status.success(),
         "inspect output was not valid JSON:\nstderr: {}\nstdout:\n{}",
@@ -525,14 +539,10 @@ fn cli_verify_test_and_inspect_safety_interlock_example() {
         .unwrap();
     assert!(inspect.status.success());
     let stdout = String::from_utf8_lossy(&inspect.stdout);
-    let py = Command::new("python3")
-        .args([
-            "-c",
-            "import json, sys; d = json.loads(sys.argv[1]); a = {x['name']: x for x in d['systems'][0]['atomics']}; assert a['OpenModal']['requires'] == ['focus != ModalLocked']; assert a['OpenModal']['steps'][0]['from'] == '*'",
-            &stdout,
-        ])
-        .output()
-        .unwrap();
+    let py = run_python_with_stdin(
+        "import json, sys; d = json.load(sys.stdin); a = {x['name']: x for x in d['systems'][0]['atomics']}; assert a['OpenModal']['requires'] == ['focus != ModalLocked']; assert a['OpenModal']['steps'][0]['from'] == '*'",
+        &stdout,
+    );
     assert!(
         py.status.success(),
         "cli inspect safety_interlock JSON invalid:\n{}",
@@ -586,14 +596,10 @@ fn cli_verify_test_and_inspect_perp_terminal_ux_example() {
         .unwrap();
     assert!(inspect.status.success());
     let stdout = String::from_utf8_lossy(&inspect.stdout);
-    let py = Command::new("python3")
-        .args([
-            "-c",
-            "import json, sys; d = json.loads(sys.argv[1]); names = {s['name'] for s in d['systems']}; assert names == {'PerpTerminalUx', 'AccountPanelUx'}",
-            &stdout,
-        ])
-        .output()
-        .unwrap();
+    let py = run_python_with_stdin(
+        "import json, sys; d = json.load(sys.stdin); names = {s['name'] for s in d['systems']}; assert names == {'PerpTerminalUx', 'AccountPanelUx'}",
+        &stdout,
+    );
     assert!(
         py.status.success(),
         "cli inspect perp_terminal_ux JSON invalid:\n{}",

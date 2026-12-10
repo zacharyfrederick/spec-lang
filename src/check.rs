@@ -151,13 +151,11 @@ fn check_file_with_modules(
                 }
                 all_enums.insert(e.name.as_str(), e);
             }
-            Item::System(s) => {
-                if systems.insert(s.name.as_str(), s).is_some() {
-                    diags.push(Diagnostic {
-                        message: format!("Duplicate system '{}'", s.name),
-                        span: s.span.clone(),
-                    });
-                }
+            Item::System(s) if systems.insert(s.name.as_str(), s).is_some() => {
+                diags.push(Diagnostic {
+                    message: format!("Duplicate system '{}'", s.name),
+                    span: s.span.clone(),
+                });
             }
             _ => {}
         }
