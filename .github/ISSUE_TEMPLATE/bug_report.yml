@@ -1,0 +1,33 @@
+name: Bug Report
+description: Report a parser, checker, verifier, codegen, or CLI bug in specc
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Briefly describe the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: spec
+    attributes:
+      label: Minimal `.spec` reproduction
+      render: rust
+    validations:
+      required: true
+  - type: input
+    id: command
+    attributes:
+      label: Command run
+      placeholder: "specc build app.spec --target rust"
+  - type: textarea
+    id: output
+    attributes:
+      label: Error output / generated code
+      render: text
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "specc 0.1.0, rustc 1.88.0, macOS arm64"

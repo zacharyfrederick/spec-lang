@@ -16,6 +16,7 @@ pub enum Item {
     Use(UseDecl),
     Type(TypeDef),
     TypeAlias(TypeAliasDef),
+    TypeUnion(TypeUnionDef),
     Enum(EnumDef),
     System(SystemDef),
     Invariant(InvariantDef),
@@ -49,6 +50,13 @@ pub struct TypeDef {
 pub struct TypeAliasDef {
     pub name: String,
     pub target: String,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeUnionDef {
+    pub name: String,
+    pub variants: Vec<String>,
     pub span: Span,
 }
 
@@ -141,6 +149,7 @@ pub enum InvariantClause {
     Transition {
         from: String,
         to: String,
+        event: Option<String>,
         exprs: Vec<String>,
         span: Span,
     },

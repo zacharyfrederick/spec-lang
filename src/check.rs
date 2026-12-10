@@ -31,11 +31,7 @@ pub fn check_package(pkg: &LoadedPackage) -> Result<(), Vec<Diagnostic>> {
     if let Err(root_diags) = check_file_with_modules(&pkg.root, &pkg.modules) {
         diags.extend(root_diags);
     }
-    if diags.is_empty() {
-        Ok(())
-    } else {
-        Err(diags)
-    }
+    if diags.is_empty() { Ok(()) } else { Err(diags) }
 }
 
 pub fn check(file: &SpecFile) -> Result<(), Vec<Diagnostic>> {
@@ -53,6 +49,7 @@ fn check_file_with_modules(
     let mut systems: HashMap<&str, &SystemDef> = HashMap::new();
     let mut local_types: HashSet<&str> = HashSet::new();
     let mut type_aliases: HashMap<&str, &str> = HashMap::new();
+    let mut type_unions: HashMap<&str, &TypeUnionDef> = HashMap::new();
     let mut local_aliases: Vec<&TypeAliasDef> = Vec::new();
 
     // Resolve `use` declarations first
@@ -79,6 +76,10 @@ fn check_file_with_modules(
                         }
                         Item::TypeAlias(ta) if &ta.name == name => {
                             type_aliases.insert(ta.name.as_str(), ta.target.as_str());
+                            found = true;
+                        }
+                        Item::TypeUnion(tu) if &tu.name == name => {
+                            type_unions.insert(tu.name.as_str(), tu);
                             found = true;
                         }
                         Item::System(s) if &s.name == name => {
@@ -119,6 +120,27 @@ fn check_file_with_modules(
                 }
                 type_aliases.insert(ta.name.as_str(), ta.target.as_str());
                 local_aliases.push(ta);
+            }
+            Item::TypeUnion(tu) => {
+                if !local_types.insert(tu.name.as_str()) {
+                    diags.push(Diagnostic {
+                        message: format!("Duplicate type '{}'", tu.name),
+                        span: tu.span.clone(),
+                    });
+                }
+                let mut seen_variants = HashSet::new();
+                for v in &tu.variants {
+                    if !seen_variants.insert(v.as_str()) {
+                        diags.push(Diagnostic {
+                            message: format!(
+                                "Duplicate variant '{}' in type union '{}'",
+                                v, tu.name
+                            ),
+                            span: tu.span.clone(),
+                        });
+                    }
+                }
+                type_unions.insert(tu.name.as_str(), tu);
             }
             Item::Enum(e) => {
                 if local_enums.insert(e.name.as_str(), e).is_some() {
@@ -180,6 +202,17 @@ fn check_file_with_modules(
                             span: field.span.clone(),
                         });
                     }
+                } else if let Some(target_union) = type_unions.get(base_ty) {
+                    let exists = target_union.variants.iter().any(|v| v == init);
+                    if !exists {
+                        diags.push(Diagnostic {
+                            message: format!(
+                                "System '{}' field '{}' initializes '{}' to unknown variant '{}'",
+                                s.name, field.name, base_ty, init
+                            ),
+                            span: field.span.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -189,7 +222,18 @@ fn check_file_with_modules(
             for req in &atomic.requires {
                 check_atomic_require(s, atomic, req, &all_enums, &type_aliases, &mut diags);
             }
+            let mut seen_step_fields: HashSet<&str> = HashSet::new();
             for step in &atomic.steps {
+                if !seen_step_fields.insert(step.field.as_str()) {
+                    diags.push(Diagnostic {
+                        message: format!(
+                            "Atomic '{}' in system '{}' steps field '{}' more than once",
+                            atomic.name, s.name, step.field
+                        ),
+                        span: step.span.clone(),
+                    });
+                    continue;
+                }
                 let Some(field) = s.fields.iter().find(|f| f.name == step.field) else {
                     diags.push(Diagnostic {
                         message: format!(
@@ -270,11 +314,7 @@ fn check_file_with_modules(
         }
     }
 
-    if diags.is_empty() {
-        Ok(())
-    } else {
-        Err(diags)
-    }
+    if diags.is_empty() { Ok(()) } else { Err(diags) }
 }
 
 fn check_enum(e: &EnumDef, diags: &mut Vec<Diagnostic>) {
@@ -377,7 +417,11 @@ fn check_enum_invariant(e: &EnumDef, inv: &InvariantDef, diags: &mut Vec<Diagnos
                 }
             }
             InvariantClause::Transition {
-                from, to, span, ..
+                from,
+                to,
+                event,
+                span,
+                ..
             } => {
                 let Some(from_var) = variant_map.get(from.as_str()) else {
                     diags.push(Diagnostic {
@@ -399,12 +443,22 @@ fn check_enum_invariant(e: &EnumDef, inv: &InvariantDef, diags: &mut Vec<Diagnos
                     });
                     continue;
                 }
-                let has_edge = from_var.transitions.iter().any(|t| t.target == *to);
+                let has_edge = match event {
+                    Some(ev) => from_var
+                        .transitions
+                        .iter()
+                        .any(|t| t.target == *to && t.event == *ev),
+                    None => from_var.transitions.iter().any(|t| t.target == *to),
+                };
                 if !has_edge {
+                    let label = match event {
+                        Some(ev) => format!("{} -> {} on {}", from, to, ev),
+                        None => format!("{} -> {}", from, to),
+                    };
                     diags.push(Diagnostic {
                         message: format!(
-                            "Transition invariant '{} -> {}' does not match any declared transition in '{}'",
-                            from, to, e.name
+                            "Transition invariant '{}' does not match any declared transition in '{}'",
+                            label, e.name
                         ),
                         span: span.clone(),
                     });

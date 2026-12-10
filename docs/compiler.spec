@@ -5,14 +5,19 @@ use std::resilience::Bulkhead;
 
 type SpecHash = String;
 
+type ReactiveTarget = None | Leptos;
+
 type CodegenOptions {
     serde: bool,
+    reactive: ReactiveTarget,
+    reactive_cfg: Option<String>,
 }
 
 type Ir {
     spec_hash: SpecHash,
     modules: Map<Name, ModuleDef>,
     type_aliases: Map<Name, TypeAliasDef>,
+    type_unions: Map<Name, TypeUnionDef>,
     machines: Map<Name, MachineDef>,
     systems: Map<Name, SystemDef>,
     holes: Map<HoleId, HoleSpec>,

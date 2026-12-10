@@ -44,10 +44,11 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
         writeln!(out).unwrap();
     }
 
-    // Build global indices for enums, types, type aliases, and invariants
+    // Build global indices for enums, types, type aliases, type unions, and invariants
     let mut enum_map: HashMap<&str, &EnumDef> = HashMap::new();
     let mut type_map: HashMap<&str, &TypeDef> = HashMap::new();
     let mut type_aliases: HashMap<&str, &str> = HashMap::new();
+    let mut type_unions: HashMap<&str, &TypeUnionDef> = HashMap::new();
     let mut invariants_by_target: HashMap<&str, Vec<&InvariantClause>> = HashMap::new();
 
     for file in &all_files {
@@ -62,6 +63,9 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
                 Item::TypeAlias(ta) => {
                     type_aliases.insert(ta.name.as_str(), ta.target.as_str());
                 }
+                Item::TypeUnion(tu) => {
+                    type_unions.insert(tu.name.as_str(), tu);
+                }
                 Item::Invariant(inv) => {
                     let entry = invariants_by_target.entry(inv.target.as_str()).or_default();
                     for clause in &inv.clauses {
@@ -73,7 +77,7 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
         }
     }
 
-    // Emit type aliases, types, pure functions, enums, and systems in dependency order (deduplicating by name)
+    // Emit type aliases, type unions, types, pure functions, enums, and systems in dependency order (deduplicating by name)
     let mut emitted_types = HashSet::new();
     let mut emitted_fns = HashSet::new();
     let mut emitted_enums = HashSet::new();
@@ -84,6 +88,9 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
             match item {
                 Item::TypeAlias(ta) if emitted_types.insert(ta.name.as_str()) => {
                     writeln!(out, "{} = {}\n", ta.name, map_py_type(&ta.target)).unwrap();
+                }
+                Item::TypeUnion(tu) if emitted_types.insert(tu.name.as_str()) => {
+                    emit_py_type_union(&mut out, tu);
                 }
                 Item::Type(t) if emitted_types.insert(t.name.as_str()) => {
                     emit_py_type(&mut out, t);
@@ -103,7 +110,15 @@ pub fn generate_python_package(pkg: &LoadedPackage) -> String {
                         .get(s.name.as_str())
                         .map(|v| v.as_slice())
                         .unwrap_or(&[]);
-                    emit_py_system(&mut out, s, clauses, &enum_map, &type_map, &type_aliases);
+                    emit_py_system(
+                        &mut out,
+                        s,
+                        clauses,
+                        &enum_map,
+                        &type_map,
+                        &type_aliases,
+                        &type_unions,
+                    );
                 }
                 _ => {}
             }
@@ -181,7 +196,12 @@ pub fn generate_python_holes_scaffold(pkg: &LoadedPackage, gen_mod: &str) -> Str
             )
             .unwrap();
         }
-        writeln!(out, "        raise NotImplementedError(\"implement {}\")", h.name).unwrap();
+        writeln!(
+            out,
+            "        raise NotImplementedError(\"implement {}\")",
+            h.name
+        )
+        .unwrap();
         writeln!(out).unwrap();
     }
     out
@@ -207,14 +227,125 @@ fn emit_py_pure_fn(out: &mut String, f: &PureFnDef) {
 }
 
 fn rewrite_py_pure_expr(expr: &str) -> String {
-    let mut s = expr.to_string();
+    let mut s = expr.replace("::", ".");
     for ty in [
         "u8", "u16", "u32", "u64", "u128", "usize", "i8", "i16", "i32", "i64", "i128", "isize",
         "f32", "f64",
     ] {
         s = s.replace(&format!(" as {}", ty), "");
     }
+    let s = rewrite_py_if_else(&s);
     to_py_bool_ops(&s)
+}
+
+fn rewrite_py_if_else(expr: &str) -> String {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if let Some((rendered, next_i)) = try_parse_py_if(&chars, i) {
+            out.push_str(&rendered);
+            i = next_i;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn try_parse_py_if(chars: &[char], start: usize) -> Option<(String, usize)> {
+    // Match standalone keyword `if`
+    if start + 2 > chars.len() || chars[start] != 'i' || chars[start + 1] != 'f' {
+        return None;
+    }
+    if start > 0 && (chars[start - 1].is_ascii_alphanumeric() || chars[start - 1] == '_') {
+        return None;
+    }
+    if start + 2 < chars.len()
+        && (chars[start + 2].is_ascii_alphanumeric() || chars[start + 2] == '_')
+    {
+        return None;
+    }
+    let mut i = start + 2;
+    while i < chars.len() && chars[i].is_whitespace() {
+        i += 1;
+    }
+    // Condition runs until top-level `{`
+    let cond_start = i;
+    let mut paren_depth = 0usize;
+    while i < chars.len() {
+        match chars[i] {
+            '(' => paren_depth += 1,
+            ')' => paren_depth = paren_depth.saturating_sub(1),
+            '{' if paren_depth == 0 => break,
+            _ => {}
+        }
+        i += 1;
+    }
+    if i >= chars.len() || chars[i] != '{' {
+        return None;
+    }
+    let cond: String = chars[cond_start..i].iter().collect();
+    let (then_raw, mut j) = extract_balanced_braces(chars, i)?;
+    while j < chars.len() && chars[j].is_whitespace() {
+        j += 1;
+    }
+    // Expect keyword `else`
+    if j + 4 > chars.len()
+        || chars[j..j + 4] != ['e', 'l', 's', 'e']
+        || (j + 4 < chars.len() && (chars[j + 4].is_ascii_alphanumeric() || chars[j + 4] == '_'))
+    {
+        return None;
+    }
+    j += 4;
+    while j < chars.len() && chars[j].is_whitespace() {
+        j += 1;
+    }
+    let (else_expr, end_i) = if j < chars.len() && chars[j] == '{' {
+        let (raw, next_j) = extract_balanced_braces(chars, j)?;
+        (rewrite_py_if_else(raw.trim()), next_j)
+    } else {
+        try_parse_py_if(chars, j)?
+    };
+    let rendered = format!(
+        "(({}) if ({}) else ({}))",
+        rewrite_py_if_else(then_raw.trim()),
+        rewrite_py_if_else(cond.trim()),
+        else_expr
+    );
+    Some((rendered, end_i))
+}
+
+fn extract_balanced_braces(chars: &[char], open_idx: usize) -> Option<(String, usize)> {
+    if open_idx >= chars.len() || chars[open_idx] != '{' {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut i = open_idx;
+    while i < chars.len() {
+        match chars[i] {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    let inner: String = chars[open_idx + 1..i].iter().collect();
+                    return Some((inner, i + 1));
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+fn emit_py_type_union(out: &mut String, tu: &TypeUnionDef) {
+    writeln!(out, "class {}(str, Enum):", tu.name).unwrap();
+    for v in &tu.variants {
+        writeln!(out, "    {} = \"{}\"", v, v).unwrap();
+    }
+    writeln!(out).unwrap();
 }
 
 fn emit_py_type(out: &mut String, t: &TypeDef) {
@@ -287,7 +418,11 @@ fn emit_py_enum(out: &mut String, e: &EnumDef, invariants: &[&InvariantClause]) 
         writeln!(out, "        case {}{}():", e.name, v.name).unwrap();
         writeln!(out, "            return \"{}\"", v.name).unwrap();
     }
-    writeln!(out, "    raise TransitionError(f\"Unknown state: {{state!r}}\")").unwrap();
+    writeln!(
+        out,
+        "    raise TransitionError(f\"Unknown state: {{state!r}}\")"
+    )
+    .unwrap();
     writeln!(out).unwrap();
 
     // is_terminal helper
@@ -361,38 +496,43 @@ fn emit_py_enum(out: &mut String, e: &EnumDef, invariants: &[&InvariantClause]) 
         }
 
         for clause in invariants {
-            if let InvariantClause::State { state, exprs, .. } = clause {
-                if state == &to_var.name {
-                    for expr in exprs {
-                        let rewritten = rewrite_py_state_expr(expr, &to_var.fields, "next.");
-                        let escaped = expr.replace('\"', "\\\"");
-                        writeln!(
-                            out,
-                            "            if not ({}): raise TransitionError(\"InvariantViolation: {}\")",
-                            rewritten, escaped
-                        )
-                        .unwrap();
-                    }
+            if let InvariantClause::State { state, exprs, .. } = clause
+                && state == &to_var.name
+            {
+                for expr in exprs {
+                    let rewritten = rewrite_py_state_expr(expr, &to_var.fields, "next.");
+                    let escaped = expr.replace('\"', "\\\"");
+                    writeln!(
+                        out,
+                        "            if not ({}): raise TransitionError(\"InvariantViolation: {}\")",
+                        rewritten, escaped
+                    )
+                    .unwrap();
                 }
             }
         }
 
         for clause in invariants {
             if let InvariantClause::Transition {
-                from, to, exprs, ..
+                from,
+                to,
+                event,
+                exprs,
+                ..
             } = clause
+                && from == &from_var.name
+                && to == &to_var.name
+                && event.as_deref().is_none_or(|ev| ev == ev_name)
             {
-                if from == &from_var.name && to == &to_var.name {
-                    for expr in exprs {
-                        let rewritten = to_py_bool_ops(expr);
-                        let escaped = expr.replace('\"', "\\\"");
-                        writeln!(
-                            out,
-                            "            if not ({}): raise TransitionError(\"InvariantViolation: {}\")",
-                            rewritten, escaped
-                        )
-                        .unwrap();
-                    }
+                for expr in exprs {
+                    let rewritten = to_py_bool_ops(&expr.replace("::", "."));
+                    let escaped = expr.replace('\"', "\\\"");
+                    writeln!(
+                        out,
+                        "            if not ({}): raise TransitionError(\"InvariantViolation: {}\")",
+                        rewritten, escaped
+                    )
+                    .unwrap();
                 }
             }
         }
@@ -416,6 +556,7 @@ fn emit_py_system(
     enum_map: &HashMap<&str, &EnumDef>,
     type_map: &HashMap<&str, &TypeDef>,
     type_aliases: &HashMap<&str, &str>,
+    type_unions: &HashMap<&str, &TypeUnionDef>,
 ) {
     writeln!(out, "@dataclass").unwrap();
     writeln!(out, "class {}:", s.name).unwrap();
@@ -430,16 +571,24 @@ fn emit_py_system(
     for f in &s.fields {
         let resolved_ty = resolve_py_alias_ty(&f.ty, type_aliases);
         let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
-        let is_unit_initial = f.initial.as_ref().is_some_and(|init_name| {
+        let is_unit_enum_initial = f.initial.as_ref().is_some_and(|init_name| {
             enum_map
                 .get(base_ty)
                 .and_then(|e| e.variants.iter().find(|v| &v.name == init_name))
                 .is_some_and(|v| v.fields.is_empty())
         });
+        let is_union_initial = f.initial.as_ref().is_some_and(|init_name| {
+            type_unions
+                .get(base_ty)
+                .is_some_and(|tu| tu.variants.iter().any(|v| v == init_name))
+        });
 
-        if is_unit_initial {
+        if is_unit_enum_initial {
             let init_name = f.initial.as_ref().unwrap();
             field_inits.push(format!("{}={}{}()", f.name, base_ty, init_name));
+        } else if is_union_initial {
+            let init_name = f.initial.as_ref().unwrap();
+            field_inits.push(format!("{}={}.{}", f.name, base_ty, init_name));
         } else {
             params.push(format!("{}: {}", f.name, map_py_type(&f.ty)));
             field_inits.push(format!("{}={}", f.name, f.name));
@@ -616,7 +765,12 @@ fn emit_py_system(
         }
         writeln!(out, "        candidate.check_invariants()").unwrap();
         for step in &atomic.steps {
-            writeln!(out, "        self.{} = candidate.{}", step.field, step.field).unwrap();
+            writeln!(
+                out,
+                "        self.{} = candidate.{}",
+                step.field, step.field
+            )
+            .unwrap();
         }
         writeln!(out).unwrap();
     }
@@ -717,7 +871,7 @@ fn emit_py_holes_protocol(out: &mut String, holes: &[&HoleDef]) {
 }
 
 fn rewrite_py_state_expr(expr: &str, fields: &[Field], prefix: &str) -> String {
-    let expr = to_py_bool_ops(expr);
+    let expr = to_py_bool_ops(&expr.replace("::", "."));
     let mut out = String::new();
     let chars: Vec<char> = expr.chars().collect();
     let mut i = 0;
@@ -803,6 +957,7 @@ fn py_iter_suffix(
     ""
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rewrite_py_system_expr_bound(
     expr: &str,
     s: &SystemDef,
@@ -827,79 +982,51 @@ fn rewrite_py_system_expr_bound(
             let ident: String = chars[start..i].iter().collect();
 
             // `forall <var> in <col> { <body> }`
-            if ident == "forall" {
-                if let Some((var, col, body, next_i)) = parse_forall(&chars, i) {
-                    let suffix = py_iter_suffix(s, &col, type_aliases);
-                    let mut nb = bound_vars.to_vec();
-                    nb.push(var.clone());
-                    let inner = rewrite_py_system_expr_bound(
-                        &body,
-                        s,
-                        field_to_enum,
-                        struct_field_to_enum,
-                        enum_map,
-                        variant_to_enum,
-                        type_aliases,
-                        &nb,
-                    );
-                    out.push_str(&format!("all(({}) for {} in self.{}{})", inner, var, col, suffix));
-                    active_field_enum = None;
-                    i = next_i;
-                    continue;
-                }
+            if ident == "forall"
+                && let Some((var, col, body, next_i)) = parse_forall(&chars, i)
+            {
+                let suffix = py_iter_suffix(s, &col, type_aliases);
+                let mut nb = bound_vars.to_vec();
+                nb.push(var.clone());
+                let inner = rewrite_py_system_expr_bound(
+                    &body,
+                    s,
+                    field_to_enum,
+                    struct_field_to_enum,
+                    enum_map,
+                    variant_to_enum,
+                    type_aliases,
+                    &nb,
+                );
+                out.push_str(&format!(
+                    "all(({}) for {} in self.{}{})",
+                    inner, var, col, suffix
+                ));
+                active_field_enum = None;
+                i = next_i;
+                continue;
             }
 
             // `sum(<var> in <col> [where <pred>] => <body>)`
-            if ident == "sum" {
-                if let Some((var, col, pred, body, next_i)) = parse_sum_binder(&chars, i) {
-                    let suffix = py_iter_suffix(s, &col, type_aliases);
-                    let mut nb = bound_vars.to_vec();
-                    nb.push(var.clone());
-                    let inner_body = rewrite_py_system_expr_bound(
-                        &body,
-                        s,
-                        field_to_enum,
-                        struct_field_to_enum,
-                        enum_map,
-                        variant_to_enum,
-                        type_aliases,
-                        &nb,
-                    );
-                    if let Some(p) = pred {
-                        let inner_pred = rewrite_py_system_expr_bound(
-                            &p,
-                            s,
-                            field_to_enum,
-                            struct_field_to_enum,
-                            enum_map,
-                            variant_to_enum,
-                            type_aliases,
-                            &nb,
-                        );
-                        out.push_str(&format!(
-                            "sum(({}) for {} in self.{}{} if ({}))",
-                            inner_body, var, col, suffix, inner_pred
-                        ));
-                    } else {
-                        out.push_str(&format!(
-                            "sum(({}) for {} in self.{}{})",
-                            inner_body, var, col, suffix
-                        ));
-                    }
-                    active_field_enum = None;
-                    i = next_i;
-                    continue;
-                }
-            }
-
-            // `count(<var> in <col> where <pred>)`
-            if ident == "count" {
-                if let Some((var, col, pred, next_i)) = parse_count_binder(&chars, i) {
-                    let suffix = py_iter_suffix(s, &col, type_aliases);
-                    let mut nb = bound_vars.to_vec();
-                    nb.push(var.clone());
+            if ident == "sum"
+                && let Some((var, col, pred, body, next_i)) = parse_sum_binder(&chars, i)
+            {
+                let suffix = py_iter_suffix(s, &col, type_aliases);
+                let mut nb = bound_vars.to_vec();
+                nb.push(var.clone());
+                let inner_body = rewrite_py_system_expr_bound(
+                    &body,
+                    s,
+                    field_to_enum,
+                    struct_field_to_enum,
+                    enum_map,
+                    variant_to_enum,
+                    type_aliases,
+                    &nb,
+                );
+                if let Some(p) = pred {
                     let inner_pred = rewrite_py_system_expr_bound(
-                        &pred,
+                        &p,
                         s,
                         field_to_enum,
                         struct_field_to_enum,
@@ -909,13 +1036,44 @@ fn rewrite_py_system_expr_bound(
                         &nb,
                     );
                     out.push_str(&format!(
-                        "sum(1 for {} in self.{}{} if ({}))",
-                        var, col, suffix, inner_pred
+                        "sum(({}) for {} in self.{}{} if ({}))",
+                        inner_body, var, col, suffix, inner_pred
                     ));
-                    active_field_enum = None;
-                    i = next_i;
-                    continue;
+                } else {
+                    out.push_str(&format!(
+                        "sum(({}) for {} in self.{}{})",
+                        inner_body, var, col, suffix
+                    ));
                 }
+                active_field_enum = None;
+                i = next_i;
+                continue;
+            }
+
+            // `count(<var> in <col> where <pred>)`
+            if ident == "count"
+                && let Some((var, col, pred, next_i)) = parse_count_binder(&chars, i)
+            {
+                let suffix = py_iter_suffix(s, &col, type_aliases);
+                let mut nb = bound_vars.to_vec();
+                nb.push(var.clone());
+                let inner_pred = rewrite_py_system_expr_bound(
+                    &pred,
+                    s,
+                    field_to_enum,
+                    struct_field_to_enum,
+                    enum_map,
+                    variant_to_enum,
+                    type_aliases,
+                    &nb,
+                );
+                out.push_str(&format!(
+                    "sum(1 for {} in self.{}{} if ({}))",
+                    var, col, suffix, inner_pred
+                ));
+                active_field_enum = None;
+                i = next_i;
+                continue;
             }
 
             // `<expr> is <Variant>`
@@ -1042,7 +1200,7 @@ fn map_py_type(ty: &str) -> String {
         let inner = &ty[lt + 1..ty.len() - 1];
         let args: Vec<String> = split_top_level_commas(inner)
             .into_iter()
-            .map(|a| map_py_type(a))
+            .map(map_py_type)
             .collect();
         match base {
             "Vec" => format!("list[{}]", args.join(", ")),

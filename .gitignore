@@ -1,4 +1,7 @@
 /target
+/examples/projects/*/target
 /docs/book/book
+**/__pycache__
+**/*.pyc
 **/*.rs.bk
 .DS_Store

@@ -36,7 +36,10 @@ pub fn compile_to_rust(src: &str) -> Result<String, Vec<String>> {
     compile_to_rust_with_options(src, CodegenOptions::default())
 }
 
-pub fn compile_to_rust_with_options(src: &str, opts: CodegenOptions) -> Result<String, Vec<String>> {
+pub fn compile_to_rust_with_options(
+    src: &str,
+    opts: CodegenOptions,
+) -> Result<String, Vec<String>> {
     let pkg = check_source(src)?;
     Ok(codegen::generate_rust_package_with_options(&pkg, opts))
 }

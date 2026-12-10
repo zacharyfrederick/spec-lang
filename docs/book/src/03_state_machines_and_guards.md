@@ -31,6 +31,21 @@ type OrderRequest {
 
 Type aliases compile to `pub type Name = ...;` in Rust (mapping `Map<` and `Set<` to `BTreeMap<` and `BTreeSet<`) and `Name = ...` in Python, and can be imported across modules with `use` and used anywhere a type expression is accepted.
 
+### Closed Value Sum Types (`type Name = A | B | C;`)
+
+When a field has a fixed closed set of values—such as an order role, market-data tier, or sort key—and is **not** a state machine with transitions, declare a closed value union under `type`:
+
+```rust
+type OrderRole = Entry | ProtectiveStop | PartialExit;
+
+fn is_cancelable(role: OrderRole) -> bool =
+    role == OrderRole::PartialExit;
+```
+
+- Keeps **`type`** for *what things are* (structs, aliases, closed value unions) and **`enum`** strictly for *what states they take* (state machines with transitions).
+- Compiles to a plain `#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)] pub enum OrderRole { ... }` in Rust (plus `Serialize`/`Deserialize` under `--serde`) and `class OrderRole(str, Enum)` in Python, with no transition graph or deadlock checks.
+- Usable in struct fields, state payloads, `when` guards, `invariant`s, pure `fn` helpers, `implement;` holes, `system` field initializers (`role: OrderRole = Entry`), and `use` imports.
+
 ---
 
 ## Terminal States (`-> !`)

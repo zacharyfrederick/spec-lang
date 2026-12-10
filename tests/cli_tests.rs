@@ -36,10 +36,24 @@ fn cli_help_version_and_std() {
     assert!(out.contains("StreamCursor"));
     assert!(out.contains("std::ops"));
     assert!(out.contains("GracefulShutdown"));
+    assert!(out.contains("std::ui"));
+    assert!(out.contains("InputFocus"));
+    assert!(out.contains("PointerCapture"));
+    assert!(out.contains("EpochFetch"));
+    assert!(out.contains("SyncedFeed"));
+    assert!(out.contains("DraftSubmit"));
+    assert!(out.contains("SavedDraft"));
+    assert!(out.contains("Optimistic"));
+    assert!(out.contains("ArmedCommit"));
+    assert!(out.contains("StreamViewport"));
 
     let std_show = specc().args(["std", "resilience"]).output().unwrap();
     assert!(std_show.status.success());
     assert!(String::from_utf8_lossy(&std_show.stdout).contains("enum TokenBucket"));
+
+    let std_ui = specc().args(["std", "ui"]).output().unwrap();
+    assert!(std_ui.status.success());
+    assert!(String::from_utf8_lossy(&std_ui.stdout).contains("enum EpochFetch<T>"));
 }
 
 #[test]
@@ -83,9 +97,11 @@ fn cli_build_scaffolds_holes_and_respects_no_overwrite() {
     assert!(first.status.success());
     assert!(out_rs.exists());
     assert!(holes_rs.exists());
-    assert!(fs::read_to_string(&holes_rs)
-        .unwrap()
-        .contains("impl Holes for AppHoles"));
+    assert!(
+        fs::read_to_string(&holes_rs)
+            .unwrap()
+            .contains("impl Holes for AppHoles")
+    );
 
     // Modify holes.rs and ensure a second build without --force does NOT clobber it
     fs::write(&holes_rs, "// custom user impl\n").unwrap();
@@ -99,7 +115,10 @@ fn cli_build_scaffolds_holes_and_respects_no_overwrite() {
         .output()
         .unwrap();
     assert!(second.status.success());
-    assert_eq!(fs::read_to_string(&holes_rs).unwrap(), "// custom user impl\n");
+    assert_eq!(
+        fs::read_to_string(&holes_rs).unwrap(),
+        "// custom user impl\n"
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }
@@ -157,10 +176,17 @@ fn cli_verify_catches_traffic_light_counterexample_and_verifies_safe_spec() {
     let traffic = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/traffic_light.spec");
     let out = specc().arg("verify").arg(&traffic).output().unwrap();
     // Independent lights CAN violate !(north_south == Green && east_west == Green) in 1 step!
-    assert!(!out.status.success(), "expected counterexample for uncoordinated TrafficLight");
+    assert!(
+        !out.status.success(),
+        "expected counterexample for uncoordinated TrafficLight"
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("COUNTEREXAMPLE"), "stderr was:\n{}", stderr);
-    assert!(stderr.contains("north_south.TimerElapsed -> Green"), "stderr was:\n{}", stderr);
+    assert!(
+        stderr.contains("north_south.TimerElapsed -> Green"),
+        "stderr was:\n{}",
+        stderr
+    );
 
     // Coordinated intersection with `atomic` steps is PROVEN safe (4 reachable states, 0 violations)
     let coord =
@@ -172,7 +198,11 @@ fn cli_verify_catches_traffic_light_counterexample_and_verifies_safe_spec() {
         String::from_utf8_lossy(&coord_ok.stderr)
     );
     let coord_out = String::from_utf8_lossy(&coord_ok.stdout);
-    assert!(coord_out.contains("4 reachable states, 0 violations"), "stdout was:\n{}", coord_out);
+    assert!(
+        coord_out.contains("4 reachable states, 0 violations"),
+        "stdout was:\n{}",
+        coord_out
+    );
 
     // IBKR BrokerSession with `atomic` handshake & drop is PROVEN safe (0 violations)
     let broker_spec =
@@ -221,24 +251,28 @@ fn cli_build_check_detects_manual_edits_and_stale_specs() {
     fs::write(&spec_path, spec_v1).unwrap();
 
     // Build both Rust and Python targets
-    assert!(specc()
-        .arg("build")
-        .arg(&spec_path)
-        .arg("-o")
-        .arg(&out_rs)
-        .output()
-        .unwrap()
-        .status
-        .success());
-    assert!(specc()
-        .args(["build", "--target", "python"])
-        .arg(&spec_path)
-        .arg("-o")
-        .arg(&out_py)
-        .output()
-        .unwrap()
-        .status
-        .success());
+    assert!(
+        specc()
+            .arg("build")
+            .arg(&spec_path)
+            .arg("-o")
+            .arg(&out_rs)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+    assert!(
+        specc()
+            .args(["build", "--target", "python"])
+            .arg(&spec_path)
+            .arg("-o")
+            .arg(&out_py)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 
     // 1. Both pass --check when in sync
     let ok_rs = specc()
@@ -248,7 +282,11 @@ fn cli_build_check_detects_manual_edits_and_stale_specs() {
         .arg(&out_rs)
         .output()
         .unwrap();
-    assert!(ok_rs.status.success(), "{}", String::from_utf8_lossy(&ok_rs.stderr));
+    assert!(
+        ok_rs.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_rs.stderr)
+    );
     assert!(String::from_utf8_lossy(&ok_rs.stdout).contains("ok (in sync)"));
 
     let ok_py = specc()
@@ -258,7 +296,11 @@ fn cli_build_check_detects_manual_edits_and_stale_specs() {
         .arg(&out_py)
         .output()
         .unwrap();
-    assert!(ok_py.status.success(), "{}", String::from_utf8_lossy(&ok_py.stderr));
+    assert!(
+        ok_py.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok_py.stderr)
+    );
 
     // 2. Hand-editing gen_spec.rs is caught as ManuallyModified
     let mut rs_content = fs::read_to_string(&out_rs).unwrap();
@@ -329,7 +371,9 @@ fn cli_build_serde_flag_and_python_rejection() {
     );
     let content = fs::read_to_string(&out_rs).unwrap();
     assert!(content.contains("serde::Serialize, serde::Deserialize"));
-    assert!(content.contains("#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]\npub enum TransitionError"));
+    assert!(content.contains(
+        "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]\npub enum TransitionError"
+    ));
 
     let sync_ok = specc()
         .args(["build", "--check"])
@@ -364,7 +408,11 @@ fn cli_build_serde_flag_and_python_rejection() {
 fn cli_inspect_outputs_valid_json() {
     let coord =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/coordinated_intersection.spec");
-    let out = specc().args(["inspect", "--json"]).arg(&coord).output().unwrap();
+    let out = specc()
+        .args(["inspect", "--json"])
+        .arg(&coord)
+        .output()
+        .unwrap();
     assert!(
         out.status.success(),
         "specc inspect failed: {}",
@@ -490,4 +538,178 @@ fn cli_verify_test_and_inspect_safety_interlock_example() {
         "cli inspect safety_interlock JSON invalid:\n{}",
         String::from_utf8_lossy(&py.stderr)
     );
+}
+
+#[test]
+fn cli_verify_test_and_inspect_perp_terminal_ux_example() {
+    let ux_spec = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/perp_terminal_ux.spec");
+
+    let verify = specc().arg("verify").arg(&ux_spec).output().unwrap();
+    assert!(
+        verify.status.success(),
+        "specc verify perp_terminal_ux.spec failed:\n{}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let verify_out = String::from_utf8_lossy(&verify.stdout);
+    let verify_err = String::from_utf8_lossy(&verify.stderr);
+    assert!(verify_out.contains("PerpTerminalUx"));
+    assert!(verify_out.contains("AccountPanelUx"));
+    assert!(verify_out.contains("0 violations"));
+    assert!(
+        verify_err.trim().is_empty(),
+        "unexpected warnings from specc verify perp_terminal_ux.spec:\n{}",
+        verify_err
+    );
+
+    let rust_test = specc().arg("test").arg(&ux_spec).output().unwrap();
+    assert!(
+        rust_test.status.success(),
+        "specc test perp_terminal_ux.spec failed:\n{}",
+        String::from_utf8_lossy(&rust_test.stderr)
+    );
+
+    let py_test = specc()
+        .args(["test", "--target", "python"])
+        .arg(&ux_spec)
+        .output()
+        .unwrap();
+    assert!(
+        py_test.status.success(),
+        "specc test --target python perp_terminal_ux.spec failed:\n{}",
+        String::from_utf8_lossy(&py_test.stderr)
+    );
+
+    let inspect = specc()
+        .args(["inspect", "--json"])
+        .arg(&ux_spec)
+        .output()
+        .unwrap();
+    assert!(inspect.status.success());
+    let stdout = String::from_utf8_lossy(&inspect.stdout);
+    let py = Command::new("python3")
+        .args([
+            "-c",
+            "import json, sys; d = json.loads(sys.argv[1]); names = {s['name'] for s in d['systems']}; assert names == {'PerpTerminalUx', 'AccountPanelUx'}",
+            &stdout,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py.status.success(),
+        "cli inspect perp_terminal_ux JSON invalid:\n{}",
+        String::from_utf8_lossy(&py.stderr)
+    );
+}
+
+#[test]
+fn cli_build_reactive_leptos_flag_and_rejections() {
+    let tmp = std::env::temp_dir().join("specc_cli_reactive_leptos");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let spec = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/perp_trader/terminal.spec");
+    let out_rs = tmp.join("terminal_leptos.rs");
+
+    // Default build has zero leptos references
+    let default_out = specc().args(["build"]).arg(&spec).output().unwrap();
+    assert!(default_out.status.success());
+    assert!(!String::from_utf8_lossy(&default_out.stdout).contains("leptos::"));
+
+    // `--reactive leptos --reactive-cfg leptos --holes` emits ReadSignal/WriteSignal Store structs,
+    // feature gates, async category-split holes scaffold, and passes `--check`
+    let holes_rs = tmp.join("holes.rs");
+    let build = specc()
+        .args([
+            "build",
+            "--serde",
+            "--reactive",
+            "leptos",
+            "--reactive-cfg",
+            "leptos",
+        ])
+        .arg(&spec)
+        .arg("-o")
+        .arg(&out_rs)
+        .arg("--holes")
+        .arg(&holes_rs)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "specc build --reactive leptos failed: {}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let content = fs::read_to_string(&out_rs).unwrap();
+    assert!(content.contains("#[cfg(feature = \"leptos\")]"));
+    assert!(content.contains("pub struct PerpTerminalStore"));
+    assert!(content.contains("leptos::prelude::ReadSignal"));
+    assert!(content.contains("pub fn can_arm_one_click_ladder(self) -> bool"));
+    assert!(content.contains("pub fn can_arm_one_click_ladder_untracked(self) -> bool"));
+    assert!(content.contains("pub fn open_modal_audited("));
+    assert!(!content.contains("leptos::prelude::batch"));
+
+    let holes_content = fs::read_to_string(&holes_rs).unwrap();
+    assert!(holes_content.contains("impl PureHoles for AppHoles"));
+    assert!(holes_content.contains("impl EffectHoles for AppHoles"));
+    assert!(holes_content.contains("impl AsyncHoles for AppHoles"));
+    assert!(holes_content.contains("async fn "));
+
+    let sync_ok = specc()
+        .args(["build", "--check"])
+        .arg(&spec)
+        .arg("-o")
+        .arg(&out_rs)
+        .output()
+        .unwrap();
+    assert!(
+        sync_ok.status.success(),
+        "specc build --check failed on --reactive leptos output: {}",
+        String::from_utf8_lossy(&sync_ok.stderr)
+    );
+
+    // `--reactive-cfg` without `--reactive` errors cleanly
+    let bad_cfg = specc()
+        .args(["build", "--reactive-cfg", "leptos"])
+        .arg(&spec)
+        .output()
+        .unwrap();
+    assert!(!bad_cfg.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_cfg.stderr).contains("--reactive-cfg"),
+        "stderr was: {}",
+        String::from_utf8_lossy(&bad_cfg.stderr)
+    );
+
+    // Combining `--reactive leptos` with `--target python` errors cleanly
+    let bad_py = specc()
+        .args(["build", "--target", "python", "--reactive", "leptos"])
+        .arg(&spec)
+        .output()
+        .unwrap();
+    assert!(!bad_py.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_py.stderr).contains("--reactive"),
+        "stderr was: {}",
+        String::from_utf8_lossy(&bad_py.stderr)
+    );
+
+    // Unknown `--reactive` target errors cleanly
+    let bad_target = specc()
+        .args(["build", "--reactive", "react"])
+        .arg(&spec)
+        .output()
+        .unwrap();
+    assert!(!bad_target.status.success());
+    assert!(
+        String::from_utf8_lossy(&bad_target.stderr).contains("unsupported reactive target"),
+        "stderr was: {}",
+        String::from_utf8_lossy(&bad_target.stderr)
+    );
+
+    // Help text documents `--reactive`
+    let help = specc().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("--reactive"));
+
+    let _ = fs::remove_dir_all(&tmp);
 }

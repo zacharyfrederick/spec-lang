@@ -1,5 +1,6 @@
 [book]
 title = "The spec-lang Book"
+authors = ["Zachary Frederick"]
 description = "A progressive guide to compressing software into formal, human-readable specifications."
 language = "en"
 src = "src"
@@ -10,4 +11,6 @@ build-dir = "book"
 [output.html]
 default-theme = "rust"
 preferred-dark-theme = "ayu"
-git-repository-icon = "fa-github"
+git-repository-url = "https://github.com/zacharyfrederick/spec-lang"
+edit-url-template = "https://github.com/zacharyfrederick/spec-lang/edit/main/docs/book/{path}"
+site-url = "/spec-lang/"

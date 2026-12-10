@@ -1,0 +1,24 @@
+name: Language or Tooling Proposal
+description: Propose a new language construct, std:: machine, codegen target, or CLI improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem statement
+      description: What specification or verification problem cannot be expressed cleanly today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed syntax or behavior
+      description: Show a short `.spec` snippet or CLI example.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: tradeoffs
+    attributes:
+      label: Compression & dependency tradeoffs
+      description: Does this keep specs compact and preserve zero external crate dependencies?

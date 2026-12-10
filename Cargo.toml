@@ -2,7 +2,22 @@
 name = "spec-lang"
 version = "0.1.0"
 edition = "2024"
-description = "A compact Rust-like specification language and v0 compiler for state machines, invariants, and typed LLM holes"
+rust-version = "1.88"
+description = "A compact Rust-like specification language and zero-dependency compiler (specc) for state machines, invariants, model checking, and typed holes"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/zacharyfrederick/spec-lang"
+homepage = "https://zacharyfrederick.github.io/spec-lang/"
+documentation = "https://zacharyfrederick.github.io/spec-lang/"
+readme = "README.md"
+keywords = ["specification", "state-machine", "model-checking", "formal-methods", "compiler"]
+categories = ["compilers", "command-line-utilities", "development-tools"]
+exclude = [
+    "assets/*",
+    "docs/book/book/*",
+    "editors/*",
+    "examples/projects/*",
+    "scripts/*",
+]
 
 [[bin]]
 name = "specc"

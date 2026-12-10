@@ -32,9 +32,17 @@ pub struct SystemVerification {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkippedSystem {
+    pub system: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifyReport {
     pub deadlocks: Vec<String>,
     pub systems: Vec<SystemVerification>,
+    pub skipped_systems: Vec<SkippedSystem>,
+    pub warnings: Vec<String>,
 }
 
 impl VerifyReport {
@@ -46,6 +54,8 @@ impl VerifyReport {
 pub fn verify_package(pkg: &LoadedPackage) -> VerifyReport {
     let mut deadlocks = Vec::new();
     let mut systems = Vec::new();
+    let mut skipped_systems = Vec::new();
+    let mut warnings = Vec::new();
 
     // Index in-scope enums for root file
     let mut enum_map: HashMap<&str, &EnumDef> = HashMap::new();
@@ -55,10 +65,10 @@ pub fn verify_package(pkg: &LoadedPackage) -> VerifyReport {
             if let Some(dep) = pkg.modules.get(&key) {
                 for name in &u.items {
                     for dep_item in &dep.items {
-                        if let Item::Enum(e) = dep_item {
-                            if &e.name == name {
-                                enum_map.insert(e.name.as_str(), e);
-                            }
+                        if let Item::Enum(e) = dep_item
+                            && &e.name == name
+                        {
+                            enum_map.insert(e.name.as_str(), e);
                         }
                     }
                 }
@@ -99,29 +109,41 @@ pub fn verify_package(pkg: &LoadedPackage) -> VerifyReport {
                 .get(sys.name.as_str())
                 .map(|v| v.as_slice())
                 .unwrap_or(&[]);
-            if let Some(res) = verify_system(sys, invs, &enum_map) {
-                systems.push(res);
+            match verify_system(sys, invs, &enum_map, &mut warnings) {
+                Ok(res) => systems.push(res),
+                Err(reason) => skipped_systems.push(SkippedSystem {
+                    system: sys.name.clone(),
+                    reason,
+                }),
             }
         }
     }
 
-    VerifyReport { deadlocks, systems }
+    VerifyReport {
+        deadlocks,
+        systems,
+        skipped_systems,
+        warnings,
+    }
 }
 
 fn verify_system(
     sys: &SystemDef,
     invariants: &[&str],
     enum_map: &HashMap<&str, &EnumDef>,
-) -> Option<SystemVerification> {
+    warnings: &mut Vec<String>,
+) -> Result<SystemVerification, String> {
     // Collect enum-typed fields in this system that have a known initial state (or first variant)
     let mut machines: Vec<(&str, &EnumDef, usize)> = Vec::new();
     for f in &sys.fields {
         let base_ty = f.ty.split('<').next().unwrap_or(&f.ty);
         if let Some(&en) = enum_map.get(base_ty) {
-            let init_idx = if let Some(init_name) = &f.initial {
-                en.variants.iter().position(|v| &v.name == init_name)?
+            let Some(init_idx) = (if let Some(init_name) = &f.initial {
+                en.variants.iter().position(|v| &v.name == init_name)
             } else {
-                0
+                Some(0)
+            }) else {
+                return Err(format!("unknown initial state for field '{}'", f.name));
             };
             machines.push((f.name.as_str(), en, init_idx));
         }
@@ -132,11 +154,51 @@ fn verify_system(
     let state_invs: Vec<&str> = invariants
         .iter()
         .copied()
-        .filter(|expr| !expr.contains("forall ") && !expr.contains("sum(") && !expr.contains("count("))
+        .filter(|expr| {
+            !expr.contains("forall ") && !expr.contains("sum(") && !expr.contains("count(")
+        })
         .collect();
-    if machines.is_empty() || state_invs.is_empty() {
-        return None;
+    if machines.is_empty() {
+        return Err("no enum state-machine fields".to_string());
     }
+    if state_invs.is_empty() {
+        return Err(if invariants.is_empty() {
+            "no invariants declared".to_string()
+        } else {
+            "only collection invariants (forall/sum/count); no state-level enum invariants"
+                .to_string()
+        });
+    }
+
+    // Warn on unwired enum fields inside systems that use `atomic` coordination:
+    // fields referenced by no `atomic` step, no `require`, and no state invariant silently
+    // multiply the BFS state space without contributing to verification.
+    let atomic_fields: HashSet<&str> = sys
+        .atomics
+        .iter()
+        .flat_map(|a| a.steps.iter().map(|s| s.field.as_str()))
+        .collect();
+    if !sys.atomics.is_empty() {
+        let mut referenced: HashSet<&str> = atomic_fields.clone();
+        for atomic in &sys.atomics {
+            for req in &atomic.requires {
+                collect_ident_refs(&req.expr, &machines, &mut referenced);
+            }
+        }
+        for inv_expr in &state_invs {
+            collect_ident_refs(inv_expr, &machines, &mut referenced);
+        }
+        for (fname, en, _) in &machines {
+            if !referenced.contains(*fname) {
+                warnings.push(format!(
+                    "system `{}` has unwired enum field `{}: {}` (referenced by no atomic or state invariant; multiplies BFS state space)",
+                    sys.name, fname, en.name
+                ));
+            }
+        }
+    }
+
+    let mut blocked_wildcards: HashSet<(String, String, String, String, String)> = HashSet::new();
 
     let initial_vec: Vec<usize> = machines.iter().map(|(_, _, idx)| *idx).collect();
     let format_state = |vec: &[usize]| -> Vec<(String, String)> {
@@ -166,7 +228,7 @@ fn verify_system(
         // Check every state invariant at this reachable state
         for &inv_expr in &state_invs {
             if let Some(false) = eval_bool_invariant(inv_expr, &env) {
-                return Some(SystemVerification {
+                return Ok(SystemVerification {
                     system: sys.name.clone(),
                     states_explored: explored,
                     counterexample: Some(Counterexample {
@@ -187,12 +249,6 @@ fn verify_system(
         // Expand legal transitions:
         // - If `atomic` actions are declared on this system, machines participating in any `atomic`
         //   only move via those coordinated `atomic` actions; non-participating machines move freely.
-        let atomic_fields: HashSet<&str> = sys
-            .atomics
-            .iter()
-            .flat_map(|a| a.steps.iter().map(|s| s.field.as_str()))
-            .collect();
-
         for atomic in &sys.atomics {
             let requires_ok = atomic
                 .requires
@@ -201,10 +257,30 @@ fn verify_system(
             if !requires_ok {
                 continue;
             }
+            let mut non_wildcards_ok = true;
+            for step in &atomic.steps {
+                if step.is_wildcard() {
+                    continue;
+                }
+                let Some(m_idx) = machines
+                    .iter()
+                    .position(|(fname, _, _)| *fname == step.field)
+                else {
+                    non_wildcards_ok = false;
+                    break;
+                };
+                let (_, en, _) = machines[m_idx];
+                if en.variants[curr[m_idx]].name != step.from {
+                    non_wildcards_ok = false;
+                    break;
+                }
+            }
             let mut matches_all = true;
             let mut next = curr.clone();
             for step in &atomic.steps {
-                let Some(m_idx) = machines.iter().position(|(fname, _, _)| *fname == step.field)
+                let Some(m_idx) = machines
+                    .iter()
+                    .position(|(fname, _, _)| *fname == step.field)
                 else {
                     matches_all = false;
                     break;
@@ -221,6 +297,21 @@ fn verify_system(
                         .iter()
                         .any(|t| t.target == step.to && t.event == step.event);
                     if !has_edge && curr_v.name != step.to {
+                        if atomic.steps.len() > 1 && non_wildcards_ok && !curr_v.terminal {
+                            let key = (
+                                atomic.name.clone(),
+                                step.field.clone(),
+                                curr_v.name.clone(),
+                                step.to.clone(),
+                                step.event.clone(),
+                            );
+                            if blocked_wildcards.insert(key) {
+                                warnings.push(format!(
+                                    "system `{}` atomic `{}` wildcard step `{}: * -> {} on {}` is blocked from reachable state `{}` (no matching transition)",
+                                    sys.name, atomic.name, step.field, step.to, step.event, curr_v.name
+                                ));
+                            }
+                        }
                         matches_all = false;
                         break;
                     }
@@ -269,17 +360,37 @@ fn verify_system(
         }
     }
 
-    Some(SystemVerification {
+    Ok(SystemVerification {
         system: sys.name.clone(),
         states_explored: explored,
         counterexample: None,
     })
 }
 
+fn collect_ident_refs<'a>(
+    expr: &str,
+    machines: &[(&'a str, &EnumDef, usize)],
+    out: &mut HashSet<&'a str>,
+) {
+    if let Ok(tokens) = tokenize(expr) {
+        for tok in tokens {
+            if let TokenKind::Ident(id) = tok.kind
+                && let Some((fname, _, _)) = machines.iter().find(|(f, _, _)| *f == id.as_str())
+            {
+                out.insert(*fname);
+            }
+        }
+    }
+}
+
 /// Evaluates boolean invariants over enum states (`!`, `&&`, `||`, `==`, `!=`, `is`, parentheses).
 fn eval_bool_invariant(expr: &str, env: &HashMap<&str, &str>) -> Option<bool> {
     let tokens = tokenize(expr).ok()?;
-    let mut eval = BoolEval { tokens, pos: 0, env };
+    let mut eval = BoolEval {
+        tokens,
+        pos: 0,
+        env,
+    };
     let res = eval.parse_or()?;
     if matches!(eval.peek().kind, TokenKind::Eof) {
         Some(res)

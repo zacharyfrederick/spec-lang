@@ -69,7 +69,7 @@ Combined with exhaustive frontend `view` matches, adding a new state to a backen
 
 ## 5. Automated Hole Synthesis (`specc fill`)
 
-The self-hosting compiler spec in [`docs/compiler.spec`](../../compiler.spec) describes a bounded LLM synthesis loop (`HoleJob`) for filling `todo!()` methods in `src/holes.rs` or `holes.py`:
+The self-hosting compiler spec in [`docs/compiler.spec`](https://github.com/zacharyfrederick/spec-lang/blob/main/docs/compiler.spec) describes a bounded LLM synthesis loop (`HoleJob`) for filling `todo!()` methods in `src/holes.rs` or `holes.py`:
 
 1. Extract the hole's signature, allowed I/O (`fn` vs. `effect` vs. `async effect`), and relevant IR slice.
 2. Generate a candidate body inside the holes file (physically unable to touch generated code).

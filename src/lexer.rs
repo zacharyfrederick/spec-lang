@@ -4,36 +4,36 @@ use crate::ast::Span;
 pub enum TokenKind {
     Ident(String),
     Number(String),
-    At,        // @
-    Arrow,     // ->
-    FatArrow,  // =>
-    Bang,      // !
-    LBrace,    // {
-    RBrace,    // }
-    LParen,    // (
-    RParen,    // )
-    LAngle,    // <
-    RAngle,    // >
-    Colon,     // :
-    ColonColon,// ::
-    Comma,     // ,
-    Semi,      // ;
-    Eq,        // =
-    EqEq,      // ==
-    BangEq,    // !=
-    LtEq,      // <=
-    GtEq,      // >=
-    AndAnd,    // &&
-    OrOr,      // ||
-    Dot,       // .
-    Plus,      // +
-    Minus,     // -
-    Star,      // *
-    Slash,     // /
-    Percent,   // %
-    Amp,       // &
-    Pipe,      // |
-    Caret,     // ^
+    At,         // @
+    Arrow,      // ->
+    FatArrow,   // =>
+    Bang,       // !
+    LBrace,     // {
+    RBrace,     // }
+    LParen,     // (
+    RParen,     // )
+    LAngle,     // <
+    RAngle,     // >
+    Colon,      // :
+    ColonColon, // ::
+    Comma,      // ,
+    Semi,       // ;
+    Eq,         // =
+    EqEq,       // ==
+    BangEq,     // !=
+    LtEq,       // <=
+    GtEq,       // >=
+    AndAnd,     // &&
+    OrOr,       // ||
+    Dot,        // .
+    Plus,       // +
+    Minus,      // -
+    Star,       // *
+    Slash,      // /
+    Percent,    // %
+    Amp,        // &
+    Pipe,       // |
+    Caret,      // ^
     Eof,
 }
 

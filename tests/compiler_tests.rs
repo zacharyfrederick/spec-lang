@@ -2,10 +2,10 @@ use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
 
-use spec_lang::codegen::CodegenOptions;
+use spec_lang::codegen::{CodegenOptions, ReactiveTarget};
 use spec_lang::{
-    check_source, compile_file_to_python, compile_file_to_rust, compile_to_rust,
-    compile_to_rust_with_options, inspect_file_json, inspect_source_json,
+    check_source, compile_file_to_python, compile_file_to_rust, compile_file_to_rust_with_options,
+    compile_to_rust, compile_to_rust_with_options, inspect_file_json, inspect_source_json,
 };
 
 fn repo_file(rel: &str) -> String {
@@ -32,7 +32,10 @@ fn all_example_specs() -> Vec<(String, String)> {
 fn all_repo_specs_pass_check() {
     let mut specs = vec!["docs/compiler.spec".to_string()];
     specs.extend(all_example_specs().into_iter().map(|(_, rel)| rel));
-    assert!(specs.len() >= 11, "expected compiler.spec + at least 10 examples");
+    assert!(
+        specs.len() >= 11,
+        "expected compiler.spec + at least 10 examples"
+    );
 
     for rel in specs {
         let src = repo_file(&rel);
@@ -63,7 +66,10 @@ fn rejects_unreachable_state() {
         }
     "#;
     let errs = check_source(src).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("Unreachable state 'Bad::Orphan'")));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("Unreachable state 'Bad::Orphan'"))
+    );
 }
 
 #[test]
@@ -75,7 +81,10 @@ fn rejects_outgoing_transition_from_terminal_state() {
         }
     "#;
     let errs = check_source(src).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("Terminal state 'Bad::Done'")));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("Terminal state 'Bad::Done'"))
+    );
 }
 
 #[test]
@@ -90,9 +99,10 @@ fn rejects_invariant_for_nonexistent_transition() {
         }
     "#;
     let errs = check_source(src).unwrap_err();
-    assert!(errs
-        .iter()
-        .any(|e| e.contains("does not match any declared transition")));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("does not match any declared transition"))
+    );
 }
 
 #[test]
@@ -746,7 +756,8 @@ fn readme_golden_example_matches_snapshot_and_passes_behavior_tests() {
         panic!("README golden spec failed to compile:\n{}", errs.join("\n"))
     });
 
-    let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/readme_example.rs");
+    let golden_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/golden/readme_example.rs");
     if std::env::var("UPDATE_GOLDEN").ok().as_deref() == Some("1") {
         fs::create_dir_all(golden_path.parent().unwrap()).unwrap();
         fs::write(&golden_path, &generated).unwrap();
@@ -1038,9 +1049,10 @@ fn rejects_unknown_std_module_and_unknown_item() {
 
     let bad_item = "use std::resilience::DoesNotExist;\n";
     let errs = check_source(bad_item).unwrap_err();
-    assert!(errs
-        .iter()
-        .any(|e| e.contains("has no item named 'DoesNotExist'")));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("has no item named 'DoesNotExist'"))
+    );
 }
 
 #[test]
@@ -1074,7 +1086,8 @@ system App {
     )
     .unwrap();
 
-    let rust_code = compile_file_to_rust(&app_path).expect("local `use self::status::Status` failed");
+    let rust_code =
+        compile_file_to_rust(&app_path).expect("local `use self::status::Status` failed");
     let rs_path = tmp.join("app_gen.rs");
     let bin_path = tmp.join("app_gen_test");
     fs::write(&rs_path, rust_code).unwrap();
@@ -1087,12 +1100,16 @@ system App {
         .arg(&bin_path)
         .status()
         .expect("failed to invoke rustc");
-    assert!(status.success(), "rustc failed on local-import generated app");
+    assert!(
+        status.success(),
+        "rustc failed on local-import generated app"
+    );
 }
 
 #[test]
 fn multi_file_trading_desk_compiles_and_passes_e2e_behavior_tests() {
-    let desk_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/trading_desk/desk.spec");
+    let desk_path =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/trading_desk/desk.spec");
     let mut rust_code = compile_file_to_rust(&desk_path)
         .unwrap_or_else(|errs| panic!("trading_desk/desk.spec failed:\n{}", errs.join("\n")));
 
@@ -1229,10 +1246,14 @@ mod trading_desk_e2e {
 
 #[test]
 fn multi_file_ibkr_order_entry_compiles_and_passes_e2e_tests() {
-    let entry_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ibkr_order_entry/order_entry.spec");
-    let mut rust_code = compile_file_to_rust(&entry_path)
-        .unwrap_or_else(|errs| panic!("ibkr_order_entry/order_entry.spec failed:\n{}", errs.join("\n")));
+    let entry_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/ibkr_order_entry/order_entry.spec");
+    let mut rust_code = compile_file_to_rust(&entry_path).unwrap_or_else(|errs| {
+        panic!(
+            "ibkr_order_entry/order_entry.spec failed:\n{}",
+            errs.join("\n")
+        )
+    });
 
     rust_code.push_str(
         r#"
@@ -1683,7 +1704,10 @@ assert inter.east_west == TrafficLightRed()
     );
     let coord_py_path = tmp.join("coordinated_intersection.py");
     fs::write(&coord_py_path, coord_py).unwrap();
-    let out = Command::new("python3").arg(&coord_py_path).output().unwrap();
+    let out = Command::new("python3")
+        .arg(&coord_py_path)
+        .output()
+        .unwrap();
     assert!(
         out.status.success(),
         "python3 failed on coordinated_intersection.py:\n{}",
@@ -1691,8 +1715,8 @@ assert inter.east_west == TrafficLightRed()
     );
 
     // 2. Full multi-file `examples/ibkr_order_entry/order_entry.spec` (`forall`, filtered `sum`, `is Variant`, `atomic`)
-    let ibkr_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ibkr_order_entry/order_entry.spec");
+    let ibkr_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/ibkr_order_entry/order_entry.spec");
     let mut ibkr_py = compile_file_to_python(&ibkr_path).expect("python codegen failed on ibkr");
     assert!(ibkr_py.contains("async def submit_market_entry_with_stop"));
     ibkr_py.push_str(
@@ -1896,7 +1920,10 @@ fn type_aliases_work_in_rust_python_and_cross_module_imports() {
         type PriceTicks { v: i64 }
     "#;
     let errs = check_source(dup).unwrap_err();
-    assert!(errs.iter().any(|e| e.contains("Duplicate type 'PriceTicks'")));
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("Duplicate type 'PriceTicks'"))
+    );
 
     let cyclic = r#"
         type A = B;
@@ -2054,14 +2081,28 @@ system Engine {
         "default codegen must emit zero serde references"
     );
 
-    let serde_rs = compile_to_rust_with_options(spec, CodegenOptions { serde: true })
-        .expect("serde rust compile");
+    let serde_rs = compile_to_rust_with_options(
+        spec,
+        CodegenOptions {
+            serde: true,
+            ..Default::default()
+        },
+    )
+    .expect("serde rust compile");
 
     // Serialize-only on &'static str reflection/error/audit types
-    assert!(serde_rs.contains("#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]\npub enum TransitionError"));
-    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct StateMeta"));
-    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct TransitionMeta"));
-    assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct MachineMeta"));
+    assert!(serde_rs.contains(
+        "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]\npub enum TransitionError"
+    ));
+    assert!(serde_rs.contains(
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct StateMeta"
+    ));
+    assert!(serde_rs.contains(
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct TransitionMeta"
+    ));
+    assert!(serde_rs.contains(
+        "#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct MachineMeta"
+    ));
     assert!(serde_rs.contains("#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]\npub struct TransitionRecord"));
 
     // Serialize + Deserialize on domain types, enums (root + submodules), events, and systems
@@ -2327,8 +2368,8 @@ assert data["holes"][1]["is_async"] is True
     );
 
     // Multi-file inspect on ibkr_order_entry
-    let ibkr_path =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/ibkr_order_entry/order_entry.spec");
+    let ibkr_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("examples/ibkr_order_entry/order_entry.spec");
     let ibkr_json = inspect_file_json(&ibkr_path).expect("inspect ibkr");
     let ibkr_json_path = tmp.join("ibkr.json");
     fs::write(&ibkr_json_path, &ibkr_json).unwrap();
@@ -2377,7 +2418,9 @@ async effect send_order(ticker: String, qty: i64) -> Result<String, String> impl
     assert!(rs.contains("pub trait EffectHoles {"));
     assert!(rs.contains("#[allow(async_fn_in_trait)]\npub trait AsyncHoles {"));
     assert!(rs.contains("async fn fetch_catalog(&self) -> Result<Vec<String>, String>;"));
-    assert!(rs.contains("async fn send_order(&self, ticker: String, qty: i64) -> Result<String, String>;"));
+    assert!(rs.contains(
+        "async fn send_order(&self, ticker: String, qty: i64) -> Result<String, String>;"
+    ));
 
     // Implement PureHoles, EffectHoles, and AsyncHoles on three separate structs and `.await`
     // AsyncHoles using a zero-dependency std::task::Waker + block_on helper.
@@ -2656,9 +2699,11 @@ enum Arm {
     let bad_target = format!(
         "{base}\nsystem S {{\n    arm: Arm = Disarmed,\n    atomic Reset {{ arm: * -> Ghost on SafetyDisarm; }}\n}}\n"
     );
-    let errs = spec_lang::check::check(&spec_lang::parser::parse(&bad_target).unwrap()).unwrap_err();
+    let errs =
+        spec_lang::check::check(&spec_lang::parser::parse(&bad_target).unwrap()).unwrap_err();
     assert!(
-        errs.iter().any(|d| d.message.contains("targets unknown state 'Ghost'")),
+        errs.iter()
+            .any(|d| d.message.contains("targets unknown state 'Ghost'")),
         "unexpected diagnostics: {:?}",
         errs
     );
@@ -2669,7 +2714,8 @@ enum Arm {
     );
     let errs = spec_lang::check::check(&spec_lang::parser::parse(&bad_event).unwrap()).unwrap_err();
     assert!(
-        errs.iter().any(|d| d.message.contains("matches no legal transition")),
+        errs.iter()
+            .any(|d| d.message.contains("matches no legal transition")),
         "unexpected diagnostics: {:?}",
         errs
     );
@@ -2681,7 +2727,8 @@ enum Arm {
     let errs =
         spec_lang::check::check(&spec_lang::parser::parse(&bad_req_field).unwrap()).unwrap_err();
     assert!(
-        errs.iter().any(|d| d.message.contains("unknown field 'ghost'")),
+        errs.iter()
+            .any(|d| d.message.contains("unknown field 'ghost'")),
         "unexpected diagnostics: {:?}",
         errs
     );
@@ -2693,7 +2740,8 @@ enum Arm {
     let errs =
         spec_lang::check::check(&spec_lang::parser::parse(&bad_req_non_enum).unwrap()).unwrap_err();
     assert!(
-        errs.iter().any(|d| d.message.contains("non-enum type 'u64'")),
+        errs.iter()
+            .any(|d| d.message.contains("non-enum type 'u64'")),
         "unexpected diagnostics: {:?}",
         errs
     );
@@ -2705,7 +2753,8 @@ enum Arm {
     let errs =
         spec_lang::check::check(&spec_lang::parser::parse(&bad_req_state).unwrap()).unwrap_err();
     assert!(
-        errs.iter().any(|d| d.message.contains("unknown state 'Focus::Bogus'")),
+        errs.iter()
+            .any(|d| d.message.contains("unknown state 'Focus::Bogus'")),
         "unexpected diagnostics: {:?}",
         errs
     );
@@ -2718,7 +2767,8 @@ enum Arm {
         .unwrap_err();
     assert!(
         errs.iter()
-            .any(|d| d.message.contains("payload state 'Feed::Live'") && d.message.contains("feed is Live")),
+            .any(|d| d.message.contains("payload state 'Feed::Live'")
+                && d.message.contains("feed is Live")),
         "unexpected diagnostics: {:?}",
         errs
     );
@@ -2733,9 +2783,7 @@ enum Arm {
     let valid_compound = format!(
         "{base}\nsystem S {{\n    focus: Focus = Shortcuts,\n    feed: Feed = Empty,\n    arm: Arm = Disarmed,\n    atomic Go {{\n        require focus == Shortcuts && (feed is Live || !(feed is Empty));\n        require focus != Modal;\n        arm: Disarmed -> Armed on ArmUp;\n    }}\n}}\n"
     );
-    assert!(
-        spec_lang::check::check(&spec_lang::parser::parse(&valid_compound).unwrap()).is_ok()
-    );
+    assert!(spec_lang::check::check(&spec_lang::parser::parse(&valid_compound).unwrap()).is_ok());
 }
 
 #[test]
@@ -3023,7 +3071,11 @@ invariant Session {
     let sess_pkg = spec_lang::loader::load_from_file(&sess_path).unwrap();
     spec_lang::check::check_package(&sess_pkg).unwrap();
     let sess_report = spec_lang::verify::verify_package(&sess_pkg);
-    assert!(!sess_report.has_failures(), "session verify failed: {:?}", sess_report);
+    assert!(
+        !sess_report.has_failures(),
+        "session verify failed: {:?}",
+        sess_report
+    );
 
     let mut sess_rs = compile_file_to_rust(&sess_path).unwrap();
     sess_rs.push_str(
@@ -3069,7 +3121,13 @@ mod session_wildcard_tests {
         "rustc failed on session_wildcard:\n{}",
         String::from_utf8_lossy(&sc.stderr)
     );
-    assert!(Command::new(&sess_bin_path).output().unwrap().status.success());
+    assert!(
+        Command::new(&sess_bin_path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
 
     // 7. `inspect_file_json` exposes `requires` and `"from": "*"`
     let json_text = inspect_file_json(&interlock_path).expect("inspect safety_interlock");
@@ -3097,6 +3155,1795 @@ assert atomics["CloseModal"]["requires"] == []
         "inspect JSON check failed:\nstderr: {}\njson:\n{}",
         String::from_utf8_lossy(&py_inspect.stderr),
         json_text
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn type_unions_and_event_scoped_transition_invariants_e2e() {
+    let tmp = std::env::temp_dir().join("spec_lang_type_union_and_on_event_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. Checker rejects duplicate variants in a type union
+    let dup_union = "type Role = Entry | Stop | Entry;\n";
+    let errs = check_source(dup_union).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.contains("Duplicate variant 'Entry'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 2. Checker rejects `From -> To on UnknownEvent`
+    let bad_event_inv = r#"
+        enum Job {
+            Running { attempt: u8 } -> Idle on Finish,
+            Idle -> Running on Start,
+        }
+        invariant Job {
+            Running -> Idle on GhostEvent { true; }
+        }
+    "#;
+    let errs = check_source(bad_event_inv).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("Running -> Idle on GhostEvent")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 3. Full multi-module e2e exercising `type Name = A | B | C;`, system initializer,
+    //    `when` guard, pure fn, `From -> To on Event` transition invariants, Rust + Python + inspect + --serde.
+    let shared_spec = r#"
+type OrderRole = Entry | ProtectiveStop | PartialExit;
+
+fn is_user_cancelable_partial(role: OrderRole) -> bool =
+    role == OrderRole::PartialExit;
+"#;
+    let main_spec = r#"
+use self::shared::{OrderRole, is_user_cancelable_partial};
+
+enum WorkingOrder {
+    Partial { role: OrderRole, qty: u64, filled: u64 }
+        -> Partial on PartialFill
+        -> Cancelling on UserCancel when is_user_cancelable_partial(role)
+        -> Cancelling on SystemCancel,
+
+    Cancelling { role: OrderRole, filled: u64 }
+        -> Cancelled on CancelAck,
+
+    Cancelled -> !,
+}
+
+invariant WorkingOrder {
+    Partial -> Partial on PartialFill {
+        next.role == prev.role;
+        next.qty == prev.qty;
+        next.filled > prev.filled;
+    }
+
+    Partial -> Cancelling on UserCancel {
+        next.role == OrderRole::PartialExit;
+        next.filled == prev.filled;
+    }
+
+    Partial -> Cancelling on SystemCancel {
+        next.role == prev.role;
+    }
+}
+
+system Desk {
+    default_role: OrderRole = Entry,
+    order: WorkingOrder,
+}
+"#;
+    let shared_path = tmp.join("shared.spec");
+    let main_path = tmp.join("main.spec");
+    fs::write(&shared_path, shared_spec).unwrap();
+    fs::write(&main_path, main_spec).unwrap();
+
+    // Rust e2e behavioral test
+    let mut rs = compile_file_to_rust(&main_path).unwrap();
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod union_and_event_inv_tests {
+    use super::*;
+
+    #[test]
+    fn enforces_closed_type_union_and_event_scoped_invariants() {
+        let entry_partial = WorkingOrder::Partial {
+            role: OrderRole::Entry,
+            qty: 100,
+            filled: 25,
+        };
+        // Guard blocks UserCancel on Entry (only PartialExit is user-cancelable)
+        assert!(matches!(
+            entry_partial.clone().transition(
+                WorkingOrderEvent::UserCancel,
+                WorkingOrder::Cancelling { role: OrderRole::Entry, filled: 25 },
+            ),
+            Err(TransitionError::GuardFailed(_))
+        ));
+
+        // SystemCancel IS allowed on Entry, and checks `next.role == prev.role`
+        assert!(matches!(
+            entry_partial.clone().transition(
+                WorkingOrderEvent::SystemCancel,
+                WorkingOrder::Cancelling { role: OrderRole::PartialExit, filled: 25 },
+            ),
+            Err(TransitionError::InvariantViolation("next.role == prev.role"))
+        ));
+        let sys_cancelling = entry_partial
+            .transition(
+                WorkingOrderEvent::SystemCancel,
+                WorkingOrder::Cancelling { role: OrderRole::Entry, filled: 25 },
+            )
+            .expect("SystemCancel with same role succeeds");
+
+        // Desk::new initializes default_role = OrderRole::Entry automatically
+        let desk = Desk::new(sys_cancelling).expect("Desk::new ok");
+        assert_eq!(desk.default_role, OrderRole::Entry);
+
+        // UserCancel on PartialExit succeeds and enforces `next.filled == prev.filled`
+        let exit_partial = WorkingOrder::Partial {
+            role: OrderRole::PartialExit,
+            qty: 50,
+            filled: 10,
+        };
+        assert!(matches!(
+            exit_partial.clone().transition(
+                WorkingOrderEvent::UserCancel,
+                WorkingOrder::Cancelling { role: OrderRole::PartialExit, filled: 12 },
+            ),
+            Err(TransitionError::InvariantViolation("next.filled == prev.filled"))
+        ));
+        let ok = exit_partial
+            .transition(
+                WorkingOrderEvent::UserCancel,
+                WorkingOrder::Cancelling { role: OrderRole::PartialExit, filled: 10 },
+            )
+            .expect("UserCancel on PartialExit ok");
+        assert!(matches!(ok, WorkingOrder::Cancelling { role: OrderRole::PartialExit, filled: 10 }));
+    }
+}
+"#,
+    );
+    let rs_path = tmp.join("main.rs");
+    let bin_path = tmp.join("main_bin");
+    fs::write(&rs_path, &rs).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc failed:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "rust tests failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    // Python e2e behavioral test
+    let mut py = compile_file_to_python(&main_path).unwrap();
+    py.push_str(
+        r#"
+entry_p = WorkingOrderPartial(role=OrderRole.Entry, qty=100, filled=25)
+try:
+    transition_working_order(entry_p, WorkingOrderEvent.USER_CANCEL, WorkingOrderCancelling(role=OrderRole.Entry, filled=25))
+    raise AssertionError("expected GuardFailed")
+except TransitionError as e:
+    assert "GuardFailed" in str(e)
+
+c = transition_working_order(entry_p, WorkingOrderEvent.SYSTEM_CANCEL, WorkingOrderCancelling(role=OrderRole.Entry, filled=25))
+desk = Desk.new(c)
+assert desk.default_role == OrderRole.Entry
+
+exit_p = WorkingOrderPartial(role=OrderRole.PartialExit, qty=50, filled=10)
+ok = transition_working_order(exit_p, WorkingOrderEvent.USER_CANCEL, WorkingOrderCancelling(role=OrderRole.PartialExit, filled=10))
+assert ok.role == OrderRole.PartialExit
+"#,
+    );
+    let py_path = tmp.join("main.py");
+    fs::write(&py_path, &py).unwrap();
+    let py_run = Command::new("python3").arg(&py_path).output().unwrap();
+    assert!(
+        py_run.status.success(),
+        "python e2e failed:\n{}",
+        String::from_utf8_lossy(&py_run.stderr)
+    );
+
+    // Inspect JSON exposes `type_unions` and transition `event`
+    let json_text = inspect_file_json(&main_path).expect("inspect main.spec");
+    let py_check = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, sys
+d = json.loads(sys.argv[1])
+assert any(u["name"] == "OrderRole" and u["variants"] == ["Entry", "ProtectiveStop", "PartialExit"] for u in d["type_unions"])
+clauses = d["invariants"][0]["clauses"]
+events = {c["event"] for c in clauses if c["kind"] == "transition"}
+assert events == {"PartialFill", "UserCancel", "SystemCancel"}
+"#,
+            &json_text,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        py_check.status.success(),
+        "inspect JSON check failed:\n{}\njson:\n{}",
+        String::from_utf8_lossy(&py_check.stderr),
+        json_text
+    );
+
+    // Serde derive emitted on type union when --serde is set
+    let serde_rs = compile_to_rust_with_options(
+        shared_spec,
+        CodegenOptions {
+            serde: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(serde_rs.contains("serde::Serialize, serde::Deserialize"));
+    assert!(serde_rs.contains("pub enum OrderRole"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn verify_reports_skipped_systems_unwired_fields_and_blocked_wildcards() {
+    let spec = r#"
+enum Socket {
+    Disconnected -> Connected on Connect -> Closed on Close,
+    Connected -> Closed on Close,
+    Closed -> !,
+}
+
+enum Stream {
+    Idle -> Live on Start,
+    Live -> Idle on Stop -> Draining on Drain,
+    Draining -> Idle on Shutdown,
+}
+
+enum UnusedNoise {
+    A -> B on Flip,
+    B -> A on Flip,
+}
+
+system PartialTrap {
+    ws: Socket = Disconnected,
+    stream: Stream = Idle,
+    noise: UnusedNoise = A,
+
+    atomic Connect {
+        ws: Disconnected -> Connected on Connect;
+        stream: Idle -> Live on Start;
+    }
+
+    // Bug: `stream: * -> Idle on Shutdown` has no edge from `Live`!
+    atomic CloseAll {
+        ws: * -> Closed on Close;
+        stream: * -> Idle on Shutdown;
+    }
+}
+
+invariant PartialTrap {
+    !(ws == Disconnected && stream == Live);
+}
+
+system SkippedOnly {
+    ws: Socket = Disconnected,
+}
+"#;
+    let pkg = spec_lang::loader::load_from_source(spec, None).unwrap();
+    spec_lang::check::check_package(&pkg).unwrap();
+    let report = spec_lang::verify::verify_package(&pkg);
+    assert!(!report.has_failures());
+    assert!(
+        report
+            .skipped_systems
+            .iter()
+            .any(|s| s.system == "SkippedOnly"),
+        "expected SkippedOnly in skipped_systems: {:?}",
+        report.skipped_systems
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("unwired enum field `noise: UnusedNoise`")),
+        "expected unwired field warning: {:?}",
+        report.warnings
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.contains("CloseAll") && w.contains("blocked from reachable state `Live`")),
+        "expected blocked wildcard warning: {:?}",
+        report.warnings
+    );
+}
+
+#[test]
+fn std_ui_and_perp_terminal_ux_runtime_invariants() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/perp_terminal_ux.spec");
+    let pkg = spec_lang::loader::load_from_file(&path).unwrap();
+    spec_lang::check::check_package(&pkg).unwrap();
+
+    let report = spec_lang::verify::verify_package(&pkg);
+    assert!(!report.has_failures());
+    assert!(
+        report.warnings.is_empty(),
+        "unexpected verify warnings: {:?}",
+        report.warnings
+    );
+    assert!(report.skipped_systems.is_empty());
+
+    let mut rust_code = compile_file_to_rust(&path).unwrap();
+    rust_code.push_str(
+        r#"
+#[cfg(test)]
+mod std_ui_behavioral_tests {
+    use super::*;
+
+    fn mk_terminal() -> PerpTerminalUx {
+        PerpTerminalUx::new(
+            MarketCtx {
+                venue: "kalshi".to_string(),
+                ticker: "BTC-PERP".to_string(),
+                interval_min: 60,
+            },
+            LayoutPrefs {
+                theme: Theme::CandleGrid,
+                blotter_tab: BlotterTab::Positions,
+                watchlist_open: true,
+                dom_open: true,
+                drawer_width: 320,
+            },
+            StreamViewport::Following {
+                window: 120,
+                min_window: 20,
+                max_window: 500,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn enforces_ux_safety_interlocks_and_epochs() {
+        let mut ux = mk_terminal();
+
+        // Cannot arm 1-click ladder while ReadOnly or without Live orderbook
+        assert!(ux.arm_quick_order().is_err());
+
+        // Switch market boots chart + book at epoch 1
+        ux.switch_market(
+            EpochFetch::Loading { epoch: 1 },
+            SyncedFeed::Syncing { epoch: 1 },
+            StreamViewport::Following {
+                window: 120,
+                min_window: 20,
+                max_window: 500,
+            },
+        )
+        .unwrap();
+
+        // Stale chart response (wrong epoch) is rejected
+        assert!(ux
+            .chart_loaded(EpochFetch::Ready {
+                epoch: 99,
+                data: CandleSeries { bar_count: 100, last_ts_ms: 1_000 },
+            })
+            .is_err());
+
+        // Matching epoch resolves cleanly
+        ux.chart_loaded(EpochFetch::Ready {
+            epoch: 1,
+            data: CandleSeries { bar_count: 100, last_ts_ms: 1_000 },
+        })
+        .unwrap();
+
+        // Book snapshot arrives at epoch 1, seq 10
+        ux.book_snapshot_ready(SyncedFeed::Live {
+            epoch: 1,
+            seq: 10,
+            data: BookSnapshot { best_bid_micros: 100_000, best_ask_micros: 101_000 },
+        })
+        .unwrap();
+
+        // Out-of-order book delta (seq <= 10) is rejected
+        assert!(ux
+            .book_delta_applied(SyncedFeed::Live {
+                epoch: 1,
+                seq: 10,
+                data: BookSnapshot { best_bid_micros: 100_000, best_ask_micros: 101_000 },
+            })
+            .is_err());
+
+        // Strictly increasing seq succeeds
+        ux.book_delta_applied(SyncedFeed::Live {
+            epoch: 1,
+            seq: 11,
+            data: BookSnapshot { best_bid_micros: 100_500, best_ask_micros: 101_000 },
+        })
+        .unwrap();
+
+        // Unlock signer, arm 1-click ladder, grab pointer, pan chart back
+        ux.unlock_vault().unwrap();
+        ux.arm_quick_order().unwrap();
+        ux.grab_pointer(PointerCapture::Capturing { target: DragTarget::OrderLineDrag })
+            .unwrap();
+        ux.pan_chart_back(StreamViewport::Pinned {
+            offset: 25,
+            window: 120,
+            min_window: 20,
+            max_window: 500,
+        })
+        .unwrap();
+
+        // Opening a modal atomically releases pointer and disarms 1-click ladder
+        ux.open_modal(InputFocus::Modal { kind: ModalKind::CommandPalette })
+            .unwrap();
+        assert_eq!(ux.pointer, PointerCapture::Idle);
+        assert_eq!(ux.quick_arm, ArmedCommit::Disarmed);
+
+        // Cannot grab pointer while modal is open
+        assert!(ux
+            .grab_pointer(PointerCapture::Capturing { target: DragTarget::ChartPan })
+            .is_err());
+
+        ux.close_modal().unwrap();
+
+        // Full market switch with non-monotonic epoch fails cleanly
+        assert!(ux
+            .switch_market(
+                EpochFetch::Loading { epoch: 1 },
+                SyncedFeed::Syncing { epoch: 2 },
+                StreamViewport::Following {
+                    window: 120,
+                    min_window: 20,
+                    max_window: 500,
+                },
+            )
+            .is_err());
+
+        // Monotonic epoch 2 switch succeeds and snaps chart back to Following
+        ux.switch_market(
+            EpochFetch::Loading { epoch: 2 },
+            SyncedFeed::Syncing { epoch: 2 },
+            StreamViewport::Following {
+                window: 120,
+                min_window: 20,
+                max_window: 500,
+            },
+        )
+        .unwrap();
+        assert!(matches!(ux.chart_view, StreamViewport::Following { .. }));
+    }
+
+    #[test]
+    fn enforces_saved_draft_and_optimistic_blotter_invariants() {
+        let base_prefs = RiskPrefs {
+            default_leverage_centi: 200,
+            max_order_notional_micros: 50_000_000_000,
+            confirm_one_click: true,
+        };
+        let mut panel = AccountPanelUx::new(
+            SavedDraft::Clean { saved: base_prefs.clone() },
+            std::collections::BTreeMap::new(),
+            1,
+        )
+        .unwrap();
+
+        let edited = RiskPrefs {
+            default_leverage_centi: 500,
+            ..base_prefs.clone()
+        };
+        panel
+            .edit_settings(SavedDraft::Dirty {
+                saved: base_prefs.clone(),
+                draft: edited.clone(),
+            })
+            .unwrap();
+
+        // Cannot save settings while ReadOnly
+        assert!(panel
+            .save_settings(SavedDraft::Saving {
+                saved: base_prefs.clone(),
+                draft: edited.clone(),
+            })
+            .is_err());
+
+        panel.unlock_account().unwrap();
+        panel
+            .save_settings(SavedDraft::Saving {
+                saved: base_prefs.clone(),
+                draft: edited.clone(),
+            })
+            .unwrap();
+
+        // Cannot lock account while save is in flight
+        assert!(panel.lock_account().is_err());
+
+        panel
+            .settings_saved(SavedDraft::Clean { saved: edited })
+            .unwrap();
+        panel.lock_account().unwrap();
+
+        // Optimistic blotter rollback preserves `prev`
+        let order = BlotterOrder {
+            order_id: "ord-1".to_string(),
+            ticker: "BTC-PERP".to_string(),
+            price_micros: 100_000,
+            remaining_centi: 500,
+        };
+        let pending = Optimistic::Synced { value: order.clone() }
+            .transition(
+                OptimisticEvent::ApplyOptimistic,
+                Optimistic::Pending {
+                    prev: order.clone(),
+                    optimistic: BlotterOrder { remaining_centi: 0, ..order.clone() },
+                    req_id: 1,
+                },
+            )
+            .unwrap();
+        let rolled = pending
+            .transition(
+                OptimisticEvent::Reject,
+                Optimistic::RolledBack {
+                    prev: order.clone(),
+                    reason: "exchange rejected cancel".to_string(),
+                },
+            )
+            .unwrap();
+        assert!(matches!(rolled, Optimistic::RolledBack { .. }));
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("spec_lang_std_ui_e2e");
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("perp_terminal_ux.rs");
+    let bin_path = tmp.join("perp_terminal_ux_bin");
+    fs::write(&rs_path, &rust_code).unwrap();
+
+    let rustc = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        rustc.status.success(),
+        "rustc failed on perp_terminal_ux:\n{}",
+        String::from_utf8_lossy(&rustc.stderr)
+    );
+
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "perp_terminal_ux tests failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn multi_file_perp_trader_verifies_and_passes_rust_and_python_e2e() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/perp_trader");
+    for file in [
+        "types.spec",
+        "venues.spec",
+        "execution.spec",
+        "account.spec",
+        "paper_sim.spec",
+        "session.spec",
+        "chart_stage.spec",
+        "blotter.spec",
+        "terminal.spec",
+    ] {
+        let p = dir.join(file);
+        let pkg = spec_lang::loader::load_from_file(&p).unwrap();
+        spec_lang::check::check_package(&pkg).unwrap();
+        let report = spec_lang::verify::verify_package(&pkg);
+        assert!(
+            !report.has_failures(),
+            "verify failed for {}:\n{:?}",
+            file,
+            report
+        );
+        assert!(
+            report.warnings.is_empty(),
+            "unexpected verify warnings for {}: {:?}",
+            file,
+            report.warnings
+        );
+        assert!(
+            report.skipped_systems.is_empty(),
+            "unexpected skipped systems for {}: {:?}",
+            file,
+            report.skipped_systems
+        );
+    }
+
+    // Verify top-level terminal.spec compiles to Rust and enforces active_tab_id + vault + kill_switch + tradability + peg invariants
+    let term_path = dir.join("terminal.spec");
+    let mut rust_code = compile_file_to_rust(&term_path).unwrap();
+    rust_code.push_str(
+        r#"
+#[cfg(test)]
+mod perp_trader_e2e {
+    use super::*;
+    use super::mod_types::{
+        BlotterTab, BookTab, PriceUnit, SizeMode, Theme, WatchlistFilter, WatchlistSortKey,
+    };
+
+    fn mk_layout(drawer_width: u16) -> LayoutPrefs {
+        LayoutPrefs {
+            theme: Theme::CandleGrid,
+            venue_filter: "all".to_string(),
+            pinned_timeframes_csv: "1,5,15,60,240,1440".to_string(),
+            favorite_tickers_csv: "BTC-PERP".to_string(),
+            price_offset_ticks_csv: "-5,-1,1,5".to_string(),
+            price_unit: PriceUnit::PerContract,
+            size_mode: SizeMode::RiskPercent,
+            book_tab: BookTab::Depth,
+            blotter_tab: BlotterTab::Positions,
+            watchlist_filter: WatchlistFilter::All,
+            watchlist_sort: WatchlistSortKey::Volume,
+            watchlist_sort_desc: true,
+            watchlist_open: true,
+            dom_open: true,
+            drawer_open: true,
+            blotter_open: true,
+            drawer_width,
+        }
+    }
+
+    #[test]
+    fn enforces_tab_integrity_drawer_bounds_kill_switch_and_tradability() {
+        let mut tabs = std::collections::BTreeMap::new();
+        tabs.insert(
+            1,
+            MarketTab {
+                tab_id: 1,
+                venue: "kalshi".to_string(),
+                ticker: "BTC-PERP".to_string(),
+                interval_min: 60,
+            },
+        );
+
+        // Missing active tab id is rejected
+        assert!(PerpTerminal::new(99, tabs.clone(), mk_layout(320)).is_err());
+
+        // Out-of-bounds drawer width is rejected (< 286)
+        assert!(PerpTerminal::new(1, tabs.clone(), mk_layout(200)).is_err());
+
+        // Valid terminal boots and enforces modal/vault/book/tradability/kill_switch interlocks
+        let mut term = PerpTerminal::new(1, tabs, mk_layout(320)).unwrap();
+        term.switch_active_tab(
+            EpochFetch::Loading { epoch: 1 },
+            SyncedFeed::Syncing { epoch: 1 },
+        )
+        .unwrap();
+        term.book_snapshot_ready(SyncedFeed::Live {
+            epoch: 1,
+            seq: 1,
+            data: BookTop {
+                best_bid_micros: 100_000,
+                best_ask_micros: 101_000,
+                has_bid: true,
+                has_ask: true,
+                spread_bps: 99,
+            },
+        })
+        .unwrap();
+
+        // Cannot arm ladder while vault is Locked or market tradability is Blocked
+        assert!(term.arm_one_click_ladder().is_err());
+
+        // Unlock vault + open tradability -> arm ladder -> close tradability disarms ladder
+        term.load_vault_key(VaultSession::KeyLoaded { key_id: "k1".to_string() }).unwrap();
+        term.submit_vault_verify(VaultSession::Verifying { key_id: "k1".to_string() }).unwrap();
+        term.vault_unlocked(VaultSession::Unlocked {
+            key_id: "k1".to_string(),
+            margin_enabled: true,
+        })
+        .unwrap();
+        assert!(term.arm_one_click_ladder().is_err()); // still blocked by tradability
+        term.open_market_tradability().unwrap();
+        term.arm_one_click_ladder().unwrap();
+        term.close_market_tradability().unwrap();
+        assert_eq!(term.quick_arm, ArmedCommit::Disarmed);
+
+        // Re-open tradability -> arm -> stage -> CancelLadderOrder disarms cleanly
+        term.open_market_tradability().unwrap();
+        term.arm_one_click_ladder().unwrap();
+        term.stage_ladder_order(ArmedCommit::Confirming {
+            target: QuickOrder {
+                ticker: "BTC-PERP".to_string(),
+                subaccount: 0,
+                side: mod_types::OrderSide::Long,
+                price_micros: 100_000,
+                qty_centi: 100,
+            },
+        })
+        .unwrap();
+        term.cancel_ladder_order().unwrap();
+        assert_eq!(term.quick_arm, ArmedCommit::Disarmed);
+
+        // Wipe vault atomically locks signer and disarms ladder
+        term.arm_one_click_ladder().unwrap();
+        term.wipe_vault_key().unwrap();
+        assert_eq!(term.vault, VaultSession::Locked);
+        assert_eq!(term.quick_arm, ArmedCommit::Disarmed);
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("spec_lang_perp_trader_e2e");
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("perp_trader.rs");
+    let bin_path = tmp.join("perp_trader_bin");
+    fs::write(&rs_path, &rust_code).unwrap();
+
+    let rustc = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        rustc.status.success(),
+        "rustc failed on perp_trader/terminal.spec:\n{}",
+        String::from_utf8_lossy(&rustc.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "perp_trader e2e failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Verify Python codegen executes Kalshi Pro fixed-point & `if/else` pure helpers cleanly
+    let py_code = compile_file_to_python(&dir.join("types.spec")).unwrap();
+    let py_path = tmp.join("perp_types.py");
+    fs::write(&py_path, &py_code).unwrap();
+    let py_check = Command::new("python3")
+        .args([
+            "-c",
+            "import importlib.util, sys; spec = importlib.util.spec_from_file_location('pt', sys.argv[1]); m = importlib.util.module_from_spec(spec); sys.modules['pt'] = m; spec.loader.exec_module(m); assert int(m.contract_price_from_underlying(346065000, 1000000, 20000)) == 6921300; assert m.is_valid_timeframe(15) and m.is_valid_timeframe(240) and not m.is_valid_timeframe(7); assert m.trailing_trigger_valid(0, 150) and not m.trailing_trigger_valid(100, 150); assert m.exit_trigger_anchor_valid(False, m.ExitTriggerKind.Bracket, True, True, 0) and not m.exit_trigger_anchor_valid(True, m.ExitTriggerKind.Bracket, True, True, 0); assert m.est_liq_long_micros(10000000, 100, 5000000, 10000) == 10000000; assert m.qty_from_margin_collateral(1000000000, 500, 10000000, 12) > 0",
+        ])
+        .arg(&py_path)
+        .output()
+        .unwrap();
+    assert!(
+        py_check.status.success(),
+        "Python pure fn Kalshi math test failed:\n{}",
+        String::from_utf8_lossy(&py_check.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn reactive_leptos_store_compiles_batches_and_tracks_affordances() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/perp_trader");
+    let term_path = dir.join("terminal.spec");
+
+    // Checker rejects duplicate step fields in an atomic
+    let dup_step_err = check_source(
+        r#"
+enum Gate {
+    Closed -> Open on Open,
+    Open -> Closed on Close,
+}
+system Door {
+    gate: Gate = Closed,
+    atomic Bad {
+        gate: Closed -> Open on Open;
+        gate: Open -> Closed on Close;
+    }
+}
+"#,
+    )
+    .unwrap_err();
+    assert!(
+        dup_step_err
+            .iter()
+            .any(|e| e.contains("steps field 'gate' more than once")),
+        "unexpected checker errors: {:?}",
+        dup_step_err
+    );
+
+    // Combined `--serde --reactive leptos --reactive-cfg leptos` emits unified frontend stores,
+    // feature gates, ReadSignal/WriteSignal pairs, and Rc/Arc hole blanket impls.
+    let cfg_code = compile_file_to_rust_with_options(
+        &term_path,
+        CodegenOptions {
+            serde: true,
+            reactive: ReactiveTarget::Leptos,
+            reactive_cfg: Some("leptos".to_string()),
+        },
+    )
+    .expect("terminal.spec with serde + reactive leptos + cfg failed");
+    assert!(cfg_code.contains("serde::Serialize, serde::Deserialize"));
+    assert!(cfg_code.contains("#[cfg(feature = \"leptos\")]"));
+    assert!(cfg_code.contains("pub struct PerpTerminalStore"));
+    assert!(cfg_code.contains("pub struct SessionCoordinatorStore"));
+    assert!(cfg_code.contains("pub struct ChartStageStore"));
+    assert!(cfg_code.contains("pub struct MarketDiscoveryStageStore"));
+    assert!(cfg_code.contains("pub struct PortfolioBlotterStore"));
+    assert!(cfg_code.contains("pub struct BlotterAnalyticsAndAlertsStore"));
+    assert!(cfg_code.contains("impl<T: AsyncHoles + ?Sized> AsyncHoles for std::rc::Rc<T>"));
+    assert!(cfg_code.contains("impl<T: PureHoles + ?Sized> PureHoles for std::sync::Arc<T>"));
+    assert!(!cfg_code.contains("leptos::prelude::batch"));
+
+    // Compile `terminal.spec` with `--reactive leptos --reactive-cfg leptos` WITHOUT `--cfg feature="leptos"`
+    // and WITHOUT `--extern leptos` to prove backend crates stay 100% Leptos-free.
+    let mut rust_code = compile_file_to_rust_with_options(
+        &term_path,
+        CodegenOptions {
+            serde: false,
+            reactive: ReactiveTarget::Leptos,
+            reactive_cfg: Some("leptos".to_string()),
+        },
+    )
+    .expect("terminal.spec with reactive leptos + cfg failed");
+
+    let tmp = std::env::temp_dir().join("spec_lang_reactive_leptos_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let no_leptos_rs = tmp.join("terminal_no_leptos.rs");
+    let no_leptos_rlib = tmp.join("libterminal_no_leptos.rlib");
+    fs::write(&no_leptos_rs, &rust_code).unwrap();
+    let no_leptos_compile = Command::new("rustc")
+        .args(["--edition=2024", "--crate-type=lib", "-D", "warnings"])
+        .arg(&no_leptos_rs)
+        .arg("-o")
+        .arg(&no_leptos_rlib)
+        .output()
+        .unwrap();
+    assert!(
+        no_leptos_compile.status.success(),
+        "rustc failed on --reactive-cfg leptos WITHOUT feature enabled:\n{}",
+        String::from_utf8_lossy(&no_leptos_compile.stderr)
+    );
+
+    // Zero-dependency Leptos 0.7.8 prelude shim (exact `signal`, `ReadSignal`, `WriteSignal`,
+    // `Read`, `ReadUntracked`, `Get`, `GetUntracked`, `Set`, `Memo`, `Dispose`, context,
+    // Send + Sync bounds, NO nonexistent `batch()`).
+    let shim_src = r#"
+use std::any::{Any, TypeId};
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+thread_local! {
+    static SLOTS: RefCell<Vec<RefCell<Box<dyn Any>>>> = RefCell::new(Vec::new());
+    static CONTEXTS: RefCell<HashMap<TypeId, Box<dyn Any>>> = RefCell::new(HashMap::new());
+    static TRACKED_READS: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+    static UNTRACKED_READS: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+    static GET_CLONES: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+    static WRITES: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+    static DISPOSED: RefCell<Vec<usize>> = RefCell::new(Vec::new());
+}
+
+pub mod testing {
+    use super::{DISPOSED, GET_CLONES, TRACKED_READS, UNTRACKED_READS, WRITES};
+
+    pub fn reset_telemetry() {
+        TRACKED_READS.with(|r| r.borrow_mut().clear());
+        UNTRACKED_READS.with(|r| r.borrow_mut().clear());
+        GET_CLONES.with(|c| c.borrow_mut().clear());
+        WRITES.with(|w| w.borrow_mut().clear());
+        DISPOSED.with(|d| d.borrow_mut().clear());
+    }
+
+    pub fn tracked_reads() -> Vec<usize> {
+        TRACKED_READS.with(|r| r.borrow().clone())
+    }
+
+    pub fn untracked_reads() -> Vec<usize> {
+        UNTRACKED_READS.with(|r| r.borrow().clone())
+    }
+
+    pub fn get_clones() -> Vec<usize> {
+        GET_CLONES.with(|c| c.borrow().clone())
+    }
+
+    pub fn writes() -> Vec<usize> {
+        WRITES.with(|w| w.borrow().clone())
+    }
+
+    pub fn disposed() -> Vec<usize> {
+        DISPOSED.with(|d| d.borrow().clone())
+    }
+}
+
+pub mod prelude {
+    use super::{
+        CONTEXTS, DISPOSED, GET_CLONES, SLOTS, TRACKED_READS, UNTRACKED_READS, WRITES,
+    };
+    use std::any::TypeId;
+    use std::cell::{Ref, RefCell};
+    use std::marker::PhantomData;
+    use std::ops::Deref;
+
+    #[derive(Debug)]
+    pub struct ReadSignal<T> {
+        id: usize,
+        _marker: PhantomData<fn() -> T>,
+    }
+
+    impl<T> Clone for ReadSignal<T> {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+    impl<T> Copy for ReadSignal<T> {}
+    impl<T> PartialEq for ReadSignal<T> {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+    impl<T> Eq for ReadSignal<T> {}
+
+    impl<T> ReadSignal<T> {
+        pub fn id(self) -> usize {
+            self.id
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct WriteSignal<T> {
+        id: usize,
+        _marker: PhantomData<fn(T)>,
+    }
+
+    impl<T> Clone for WriteSignal<T> {
+        fn clone(&self) -> Self {
+            *self
+        }
+    }
+    impl<T> Copy for WriteSignal<T> {}
+    impl<T> PartialEq for WriteSignal<T> {
+        fn eq(&self, other: &Self) -> bool {
+            self.id == other.id
+        }
+    }
+    impl<T> Eq for WriteSignal<T> {}
+
+    pub fn signal<T: Send + Sync + 'static>(value: T) -> (ReadSignal<T>, WriteSignal<T>) {
+        let id = SLOTS.with(|slots| {
+            let mut slots = slots.borrow_mut();
+            let id = slots.len();
+            slots.push(RefCell::new(Box::new(value)));
+            id
+        });
+        (
+            ReadSignal {
+                id,
+                _marker: PhantomData,
+            },
+            WriteSignal {
+                id,
+                _marker: PhantomData,
+            },
+        )
+    }
+
+    pub struct ReadGuard<T: 'static> {
+        val: T,
+    }
+
+    impl<T: 'static> Deref for ReadGuard<T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            &self.val
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct Memo<T> {
+        val: T,
+    }
+
+    impl<T: Copy> Copy for Memo<T> {}
+    impl<T: Clone> Clone for Memo<T> {
+        fn clone(&self) -> Self {
+            Self {
+                val: self.val.clone(),
+            }
+        }
+    }
+
+    impl<T: Clone + Send + Sync + 'static> Memo<T> {
+        pub fn new(f: impl Fn(Option<&T>) -> T + Send + Sync + 'static) -> Self {
+            Self { val: f(None) }
+        }
+
+        pub fn get(&self) -> T {
+            self.val.clone()
+        }
+    }
+
+    pub trait Read {
+        type Value: 'static;
+        fn read(&self) -> ReadGuard<Self::Value>;
+    }
+
+    pub trait ReadUntracked {
+        type Value: 'static;
+        fn read_untracked(&self) -> ReadGuard<Self::Value>;
+    }
+
+    pub trait Get {
+        type Value;
+        fn get(&self) -> Self::Value;
+    }
+
+    pub trait GetUntracked {
+        type Value;
+        fn get_untracked(&self) -> Self::Value;
+    }
+
+    pub trait Set {
+        type Value;
+        fn set(&self, value: Self::Value);
+    }
+
+    pub trait Dispose {
+        fn dispose(self);
+    }
+
+    fn read_slot_clone<T: Clone + 'static>(id: usize) -> T {
+        SLOTS.with(|slots| {
+            let slots_ref = slots.borrow();
+            let cell_ref: Ref<'_, Box<dyn std::any::Any>> = slots_ref[id].borrow();
+            cell_ref
+                .downcast_ref::<T>()
+                .expect("signal type mismatch")
+                .clone()
+        })
+    }
+
+    impl<T: Clone + Send + Sync + 'static> Read for ReadSignal<T> {
+        type Value = T;
+        fn read(&self) -> ReadGuard<T> {
+            TRACKED_READS.with(|r| r.borrow_mut().push(self.id));
+            ReadGuard {
+                val: read_slot_clone::<T>(self.id),
+            }
+        }
+    }
+
+    impl<T: Clone + Send + Sync + 'static> ReadUntracked for ReadSignal<T> {
+        type Value = T;
+        fn read_untracked(&self) -> ReadGuard<T> {
+            UNTRACKED_READS.with(|r| r.borrow_mut().push(self.id));
+            ReadGuard {
+                val: read_slot_clone::<T>(self.id),
+            }
+        }
+    }
+
+    impl<T: Clone + Send + Sync + 'static> Get for ReadSignal<T> {
+        type Value = T;
+        fn get(&self) -> T {
+            TRACKED_READS.with(|r| r.borrow_mut().push(self.id));
+            GET_CLONES.with(|c| c.borrow_mut().push(self.id));
+            read_slot_clone::<T>(self.id)
+        }
+    }
+
+    impl<T: Clone + Send + Sync + 'static> GetUntracked for ReadSignal<T> {
+        type Value = T;
+        fn get_untracked(&self) -> T {
+            UNTRACKED_READS.with(|r| r.borrow_mut().push(self.id));
+            GET_CLONES.with(|c| c.borrow_mut().push(self.id));
+            read_slot_clone::<T>(self.id)
+        }
+    }
+
+    impl<T: Send + Sync + 'static> Set for WriteSignal<T> {
+        type Value = T;
+        fn set(&self, value: T) {
+            WRITES.with(|w| w.borrow_mut().push(self.id));
+            SLOTS.with(|slots| {
+                *slots.borrow()[self.id].borrow_mut() = Box::new(value);
+            });
+        }
+    }
+
+    impl<T: Send + Sync + 'static> Dispose for ReadSignal<T> {
+        fn dispose(self) {
+            DISPOSED.with(|d| d.borrow_mut().push(self.id));
+        }
+    }
+
+    pub fn provide_context<T: Send + Sync + 'static>(val: T) {
+        CONTEXTS.with(|c| {
+            c.borrow_mut().insert(TypeId::of::<T>(), Box::new(val));
+        });
+    }
+
+    pub fn use_context<T: Clone + Send + Sync + 'static>() -> Option<T> {
+        CONTEXTS.with(|c| {
+            c.borrow()
+                .get(&TypeId::of::<T>())
+                .and_then(|b| b.downcast_ref::<T>())
+                .cloned()
+        })
+    }
+
+    pub fn expect_context<T: Clone + Send + Sync + 'static>() -> T {
+        use_context::<T>().expect("missing context")
+    }
+}
+"#;
+
+    let shim_rs = tmp.join("leptos_shim.rs");
+    let shim_rlib = tmp.join("libleptos.rlib");
+    fs::write(&shim_rs, shim_src).unwrap();
+    let shim_compile = Command::new("rustc")
+        .args(["--edition=2024", "--crate-type=lib", "-D", "warnings"])
+        .arg(&shim_rs)
+        .arg("-o")
+        .arg(&shim_rlib)
+        .output()
+        .unwrap();
+    assert!(
+        shim_compile.status.success(),
+        "failed to compile leptos 0.7 test shim:\n{}",
+        String::from_utf8_lossy(&shim_compile.stderr)
+    );
+
+    rust_code.push_str(
+        r#"
+#[cfg(all(test, feature = "leptos"))]
+mod reactive_leptos_tests {
+    use super::*;
+    use super::mod_types::{
+        BlotterTab, BookTab, PriceUnit, SizeMode, Theme, WatchlistFilter, WatchlistSortKey,
+    };
+    use leptos::prelude::{ReadUntracked as _, signal};
+    use std::collections::BTreeMap;
+
+    fn assert_copy_eq<T: Copy + PartialEq + Eq + Send + Sync>(_: T) {}
+
+    fn mk_layout(drawer_width: u16) -> LayoutPrefs {
+        LayoutPrefs {
+            theme: Theme::CandleGrid,
+            venue_filter: "all".to_string(),
+            pinned_timeframes_csv: "1,5,15,60,240,1440".to_string(),
+            favorite_tickers_csv: "BTC-PERP".to_string(),
+            price_offset_ticks_csv: "-5,-1,1,5".to_string(),
+            price_unit: PriceUnit::PerContract,
+            size_mode: SizeMode::RiskPercent,
+            book_tab: BookTab::Depth,
+            blotter_tab: BlotterTab::Positions,
+            watchlist_filter: WatchlistFilter::All,
+            watchlist_sort: WatchlistSortKey::Volume,
+            watchlist_sort_desc: true,
+            watchlist_open: true,
+            dom_open: true,
+            drawer_open: true,
+            blotter_open: true,
+            drawer_width,
+        }
+    }
+
+    fn mk_tabs() -> BTreeMap<u64, MarketTab> {
+        let mut tabs = BTreeMap::new();
+        tabs.insert(
+            1,
+            MarketTab {
+                tab_id: 1,
+                venue: "kalshi".to_string(),
+                ticker: "BTC-PERP".to_string(),
+                interval_min: 60,
+            },
+        );
+        tabs
+    }
+
+    #[test]
+    fn leptos_07_store_encapsulation_zero_clone_short_circuit_and_audit() {
+        // 1. Initial invariant enforcement + Copy + PartialEq + Eq + Send + Sync
+        assert!(PerpTerminalStore::new(1, mk_tabs(), mk_layout(200)).is_err());
+
+        let store = PerpTerminalStore::new(1, mk_tabs(), mk_layout(320)).unwrap();
+        assert_copy_eq(store);
+
+        // Context helpers
+        store.provide_context();
+        assert_eq!(PerpTerminalStore::use_context(), Some(store));
+        assert_eq!(PerpTerminalStore::expect_context(), store);
+
+        // 2. Boot feeds (including EpochFetch::LiveTick!)
+        store
+            .switch_active_tab(
+                EpochFetch::Loading { epoch: 1 },
+                SyncedFeed::Syncing { epoch: 1 },
+            )
+            .unwrap();
+        store
+            .chart_history_ready(EpochFetch::Ready {
+                epoch: 1,
+                data: CandleSeries {
+                    interval_min: 60,
+                    bar_count: 100,
+                    last_ts_ms: 1_000,
+                },
+            })
+            .unwrap();
+        store
+            .chart_live_tick(EpochFetch::Ready {
+                epoch: 1,
+                data: CandleSeries {
+                    interval_min: 60,
+                    bar_count: 101,
+                    last_ts_ms: 2_000,
+                },
+            })
+            .unwrap();
+        store
+            .book_snapshot_ready(SyncedFeed::Live {
+                epoch: 1,
+                seq: 1,
+                data: BookTop {
+                    best_bid_micros: 100_000,
+                    best_ask_micros: 101_000,
+                    has_bid: true,
+                    has_ask: true,
+                    spread_bps: 99,
+                },
+            })
+            .unwrap();
+
+        // 3. TRUE short-circuiting & zero `.get()` cloning in `can_commit_ladder_order`:
+        //    While `quick_arm == Disarmed`, `book_feed` (60Hz!) is NEVER even read!
+        leptos::testing::reset_telemetry();
+        assert!(!store.can_commit_ladder_order());
+        assert_eq!(leptos::testing::tracked_reads(), vec![store.quick_arm.id()]);
+        assert!(leptos::testing::get_clones().is_empty());
+
+        // `can_*_untracked` performs ZERO tracked reads (no debug console spam in keydown/WS)
+        leptos::testing::reset_telemetry();
+        assert!(!store.can_arm_one_click_ladder_untracked());
+        assert!(leptos::testing::tracked_reads().is_empty());
+        assert!(leptos::testing::get_clones().is_empty());
+
+        // `can_*_blockers` reports exact static failing preconditions
+        let blockers = store.can_arm_one_click_ladder_blockers();
+        assert!(blockers.contains(&"vault is Unlocked"));
+        assert!(blockers.contains(&"tradability == Permitted"));
+
+        // `can_*_memo` returns Memo<bool>
+        assert!(!store.can_arm_one_click_ladder_memo().get());
+
+        // 4. Failed atomic leaves ALL signals untouched (0 writes, 0 `.get()` clones)
+        leptos::testing::reset_telemetry();
+        assert!(store.arm_one_click_ladder().is_err());
+        assert!(leptos::testing::writes().is_empty());
+        assert!(leptos::testing::get_clones().is_empty());
+
+        // 5. Unlock vault + open tradability -> `can_arm_one_click_ladder` flips true
+        store
+            .load_vault_key(VaultSession::KeyLoaded {
+                key_id: "k1".to_string(),
+            })
+            .unwrap();
+        store
+            .submit_vault_verify(VaultSession::Verifying {
+                key_id: "k1".to_string(),
+            })
+            .unwrap();
+        store
+            .vault_unlocked(VaultSession::Unlocked {
+                key_id: "k1".to_string(),
+                margin_enabled: true,
+            })
+            .unwrap();
+        store.open_market_tradability().unwrap();
+        assert!(store.can_arm_one_click_ladder());
+        assert!(store.can_arm_one_click_ladder_blockers().is_empty());
+
+        // 6. Zero-clone audited atomic: `open_modal_audited` when pointer==Idle & quick_arm==Disarmed
+        //    writes ONLY `focus`, does NOT touch `tabs`/`layout`/`chart_feed`, and returns TransitionRecord!
+        leptos::testing::reset_telemetry();
+        let records = store
+            .open_modal_audited(InputFocus::Modal {
+                kind: ModalKind::VaultUnlock,
+            })
+            .unwrap();
+        assert_eq!(leptos::testing::writes(), vec![store.focus.id()]);
+        assert!(leptos::testing::get_clones().is_empty());
+        assert!(!leptos::testing::untracked_reads().contains(&store.tabs.id()));
+        assert!(!leptos::testing::untracked_reads().contains(&store.layout.id()));
+        assert!(!leptos::testing::untracked_reads().contains(&store.chart_feed.id()));
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].machine, "InputFocus");
+        assert_eq!(records[0].from, "Canvas");
+        assert_eq!(records[0].event, "OpenModal");
+        assert_eq!(records[0].to, "Modal");
+        assert_eq!(records[0].spec_hash, SPEC_HASH);
+        store.close_modal().unwrap();
+
+        // 7. Targeted plain-field mutator (`update_layout`) & safe `update_checked` (`&mut PerpTerminalData`):
+        leptos::testing::reset_telemetry();
+        assert!(store.update_layout(|l| l.drawer_width = 100).is_err());
+        assert!(leptos::testing::writes().is_empty());
+        assert!(!leptos::testing::untracked_reads().contains(&store.tabs.id()));
+
+        leptos::testing::reset_telemetry();
+        store.update_layout(|l| l.drawer_width = 380).unwrap();
+        assert_eq!(leptos::testing::writes(), vec![store.layout.id()]);
+        assert!(!leptos::testing::untracked_reads().contains(&store.tabs.id()));
+        assert_eq!(store.layout.read_untracked().drawer_width, 380);
+
+        leptos::testing::reset_telemetry();
+        store.update_checked(|d| d.layout.drawer_width = 400).unwrap();
+        assert_eq!(leptos::testing::writes(), vec![store.layout.id()]);
+        assert_eq!(store.layout.read_untracked().drawer_width, 400);
+
+        // 8. `invariants_ok()` is zero-clone and NEVER subscribes to `chart_feed` (zero invariants touch it)
+        leptos::testing::reset_telemetry();
+        assert!(store.invariants_ok());
+        assert!(leptos::testing::get_clones().is_empty());
+        assert!(!leptos::testing::tracked_reads().contains(&store.chart_feed.id()));
+
+        // 9. `fsm_states_untracked()` exposes all FSM states with 0 tracked reads
+        leptos::testing::reset_telemetry();
+        let states = store.fsm_states_untracked();
+        assert!(leptos::testing::tracked_reads().is_empty());
+        assert!(states.contains(&("focus", "Canvas")));
+        assert!(states.contains(&("vault", "Unlocked")));
+
+        // 10. `can_*` enforces enum-level `when` guards (e.g. MarketDiscoveryStageStore undo_depth > 1 vs == 1)
+        let discovery = MarketDiscoveryStageStore::new(
+            mod_chart_stage::WatchlistSubBudget::Idle { max_subs: 4 },
+            WatchlistFilter::All,
+            WatchlistSortKey::Volume,
+            true,
+            250,
+            mod_chart_stage::DrawingHistory::Clean { max_depth: 50 },
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::new(),
+            3,
+            80,
+            300,
+        )
+        .unwrap();
+        discovery
+            .push_drawing_edit(mod_chart_stage::DrawingHistory::CanUndo {
+                undo_depth: 1,
+                max_depth: 50,
+            })
+            .unwrap();
+        assert!(!discovery.can_undo_drawing_to_undo_redo()); // `undo_depth > 1` guard is FALSE!
+        assert!(discovery.can_undo_drawing_to_redo_only()); // `undo_depth == 1` guard is TRUE!
+        discovery
+            .push_drawing_edit(mod_chart_stage::DrawingHistory::CanUndo {
+                undo_depth: 2,
+                max_depth: 50,
+            })
+            .unwrap();
+        assert!(discovery.can_undo_drawing_to_undo_redo()); // `undo_depth > 1` guard is now TRUE!
+        assert!(!discovery.can_undo_drawing_to_redo_only()); // `undo_depth == 1` guard is now FALSE!
+
+        // 11. `from_signals` shares a canonical signal across stores (eliminating split-brain)
+        let shared_vault = signal(VaultSession::Locked);
+        let shared_store = PerpTerminalStore::from_signals(
+            signal(1),
+            signal(mk_tabs()),
+            signal(mk_layout(320)),
+            signal(InputFocus::Canvas),
+            signal(PointerCapture::Idle),
+            shared_vault,
+            signal(KillSwitch::Armed),
+            signal(OrderEntryPermission::Blocked),
+            signal(EpochFetch::Empty),
+            signal(SyncedFeed::Empty),
+            signal(DraftSubmit::Empty),
+            signal(PricePegState::Manual),
+            signal(ArmedCommit::Disarmed),
+        )
+        .unwrap();
+        shared_store
+            .load_vault_key(VaultSession::KeyLoaded {
+                key_id: "shared-k".to_string(),
+            })
+            .unwrap();
+        assert_eq!(shared_vault.0.read_untracked().state_name(), "KeyLoaded");
+
+        // 12. `dispose()` disposes all store signals cleanly
+        leptos::testing::reset_telemetry();
+        store.dispose();
+        assert_eq!(leptos::testing::disposed().len(), 13);
+    }
+}
+"#,
+    );
+
+    let rs_path = tmp.join("terminal_leptos.rs");
+    let bin_path = tmp.join("terminal_leptos_test");
+    fs::write(&rs_path, &rust_code).unwrap();
+
+    let rustc = Command::new("rustc")
+        .args([
+            "--edition=2024",
+            "--test",
+            "-D",
+            "warnings",
+            "--cfg",
+            "feature=\"leptos\"",
+            "--extern",
+        ])
+        .arg(format!("leptos={}", shim_rlib.display()))
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        rustc.status.success(),
+        "rustc failed on --reactive leptos terminal.spec:\n{}",
+        String::from_utf8_lossy(&rustc.stderr)
+    );
+
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "reactive leptos behavioral test failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn multi_file_mcp_server_verifies_and_passes_rust_and_python_e2e() {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/mcp_server");
+    for file in [
+        "types.spec",
+        "session.spec",
+        "requests.spec",
+        "catalog.spec",
+        "server.spec",
+    ] {
+        let p = dir.join(file);
+        let pkg = spec_lang::loader::load_from_file(&p).unwrap();
+        spec_lang::check::check_package(&pkg).unwrap();
+        let report = spec_lang::verify::verify_package(&pkg);
+        assert!(
+            !report.has_failures(),
+            "verify failed for {}:\n{:?}",
+            file,
+            report
+        );
+        assert!(
+            report.warnings.is_empty(),
+            "unexpected verify warnings for {}: {:?}",
+            file,
+            report.warnings
+        );
+    }
+
+    let server_path = dir.join("server.spec");
+    let mut rust_code = compile_file_to_rust(&server_path).unwrap();
+    rust_code.push_str(
+        r#"
+#[cfg(test)]
+mod mcp_server_e2e {
+    use super::*;
+    use super::mod_requests::{InFlightRequest, InFlightRequestEvent};
+    use super::mod_session::{SessionLifecycle, SessionLifecycleEvent};
+    use super::mod_types::{LogLevel, RpcErrorCode, ToolRiskClass};
+    use super::std_net::{Subscription, SubscriptionEvent};
+    use super::std_sync::VersionedCache;
+
+    #[test]
+    fn enforces_mcp_handshake_admission_cancellation_and_collection_invariants() {
+        // 1. Dispatch gate rejects requests before server startup and 3-step MCP handshake
+        let mut gate = McpDispatchGate::new(
+            TokenBucket::Ready { tokens: 2, capacity: 2 },
+            Bulkhead::Available { in_flight: 0, limit: 2 },
+            CircuitBreaker::Closed { failures: 0 },
+            InFlightRequest::Pending {
+                id: 1,
+                method: "tools/call".to_string(),
+            },
+        )
+        .expect("initial gate valid");
+
+        // Reject unsupported MCP protocol version
+        gate.server_startup_ok().unwrap();
+        assert_eq!(
+            gate.session_init_start(SessionLifecycle::Initializing {
+                negotiated_version: 19990101,
+                client_name: "bad-client".to_string(),
+            }),
+            Err(TransitionError::InvariantViolation(
+                "is_supported_protocol_version(negotiated_version)"
+            ))
+        );
+
+        // Valid 3-step handshake: Uninitialized -> Initializing -> Ready
+        gate.session_init_start(SessionLifecycle::Initializing {
+            negotiated_version: 20250618,
+            client_name: "claude-code".to_string(),
+        })
+        .unwrap();
+
+        // Dispatch before `notifications/initialized` is rejected
+        assert!(gate
+            .admit_request_keep_capacity(
+                TokenBucket::Ready { tokens: 1, capacity: 2 },
+                Bulkhead::Available { in_flight: 1, limit: 2 },
+                SessionLifecycle::Ready {
+                    negotiated_version: 20250618,
+                    client_name: "claude-code".to_string(),
+                    active_requests: 1,
+                },
+                InFlightRequest::Running {
+                    id: 1,
+                    method: "tools/call".to_string(),
+                    progress_seq: 0,
+                },
+            )
+            .is_err());
+
+        gate.session_init_complete(SessionLifecycle::Ready {
+            negotiated_version: 20250618,
+            client_name: "claude-code".to_string(),
+            active_requests: 0,
+        })
+        .unwrap();
+
+        // Admit request, verify server cannot begin idle drain while Running
+        gate.admit_request_keep_capacity(
+            TokenBucket::Ready { tokens: 1, capacity: 2 },
+            Bulkhead::Available { in_flight: 1, limit: 2 },
+            SessionLifecycle::Ready {
+                negotiated_version: 20250618,
+                client_name: "claude-code".to_string(),
+                active_requests: 1,
+            },
+            InFlightRequest::Running {
+                id: 1,
+                method: "tools/call".to_string(),
+                progress_seq: 0,
+            },
+        )
+        .unwrap();
+        assert!(gate
+            .begin_server_drain_idle(
+                GracefulShutdown::Draining { in_flight: 0 },
+                SessionLifecycle::Draining { active_requests: 0 },
+            )
+            .is_err());
+
+        // Cancel in-flight call -> terminal Cancelled -> drain & shutdown cleanly
+        gate.cancel_running_call(
+            InFlightRequest::Cancelled {
+                id: 1,
+                reason: "client aborted".to_string(),
+            },
+            SessionLifecycle::Ready {
+                negotiated_version: 20250618,
+                client_name: "claude-code".to_string(),
+                active_requests: 0,
+            },
+            Bulkhead::Available { in_flight: 0, limit: 2 },
+        )
+        .unwrap();
+        assert!(gate.active_call.is_terminal());
+
+        // Terminal Cancelled request can never emit a late JSON-RPC response
+        assert!(gate
+            .active_call
+            .clone()
+            .transition(
+                InFlightRequestEvent::SendResult,
+                InFlightRequest::Responded { id: 1 },
+            )
+            .is_err());
+
+        gate.begin_server_drain_idle(
+            GracefulShutdown::Draining { in_flight: 0 },
+            SessionLifecycle::Draining { active_requests: 0 },
+        )
+        .unwrap();
+        gate.complete_server_drain().unwrap();
+        assert!(gate.shutdown.is_terminal());
+        assert!(gate.session.is_terminal());
+
+        // 2. Pure protocol helpers & monotonic progress invariant
+        assert!(mod_types::is_supported_protocol_version(20250618));
+        assert!(!mod_types::is_supported_protocol_version(20230101));
+        assert!(mod_types::should_emit_log(LogLevel::Warning, LogLevel::Error));
+        assert!(!mod_types::should_emit_log(LogLevel::Warning, LogLevel::Debug));
+        assert!(mod_types::tool_needs_approval(ToolRiskClass::Destructive, false));
+        assert!(!mod_types::tool_needs_approval(ToolRiskClass::ReadOnly, false));
+
+        let running = InFlightRequest::Running {
+            id: 42,
+            method: "tools/call".to_string(),
+            progress_seq: 3,
+        };
+        assert_eq!(
+            running.clone().transition(
+                InFlightRequestEvent::EmitProgress,
+                InFlightRequest::Running {
+                    id: 42,
+                    method: "tools/call".to_string(),
+                    progress_seq: 3,
+                },
+            ),
+            Err(TransitionError::InvariantViolation(
+                "next.progress_seq > prev.progress_seq"
+            ))
+        );
+
+        // 3. Full McpServer enforces capability-gated resource subscriptions & concurrency cap
+        let mut resources = std::collections::BTreeMap::new();
+        resources.insert(
+            "file:///secrets.txt".to_string(),
+            WatchedResource {
+                uri: "file:///secrets.txt".to_string(),
+                descriptor: ResourceDescriptor {
+                    uri: "file:///secrets.txt".to_string(),
+                    name: "secrets".to_string(),
+                    mime_type: "text/plain".to_string(),
+                    size_bytes: 128,
+                    subscribable: false,
+                },
+                cache: VersionedCache::Empty,
+                subscription: Subscription::Live {
+                    watchers: 1,
+                    last_seq: 1,
+                },
+            },
+        );
+        let mk_caps = |subscribe: bool| ServerCapabilities {
+            tools: true,
+            tools_list_changed: true,
+            resources: true,
+            resources_subscribe: subscribe,
+            resources_list_changed: true,
+            prompts: true,
+            prompts_list_changed: true,
+            logging: true,
+            completions: true,
+        };
+        let mk_server = |subscribe: bool, res_map| {
+            McpServer::new(
+                ServerInfo {
+                    name: "demo-mcp".to_string(),
+                    version: "1.0.0".to_string(),
+                    protocol_version: 20250618,
+                },
+                mk_caps(subscribe),
+                ClientCapabilities {
+                    roots: true,
+                    roots_list_changed: true,
+                    sampling: false,
+                    elicitation: false,
+                },
+                8,
+                4,
+                TokenBucket::Ready { tokens: 10, capacity: 10 },
+                Bulkhead::Available { in_flight: 0, limit: 8 },
+                CircuitBreaker::Closed { failures: 0 },
+                RegistrySync::Clean { version: 1 },
+                RegistrySync::Clean { version: 1 },
+                RegistrySync::Clean { version: 1 },
+                Outbox::Acked,
+                std::collections::BTreeMap::new(),
+                res_map,
+                std::collections::BTreeMap::new(),
+                std::collections::BTreeMap::new(),
+                std::collections::BTreeMap::new(),
+                std::collections::BTreeMap::new(),
+            )
+        };
+
+        // Live subscription when server_caps.resources_subscribe == false is rejected
+        assert!(mk_server(false, resources.clone()).is_err());
+        // Live subscription on non-subscribable resource is also rejected
+        assert!(mk_server(true, resources).is_err());
+
+        // Unsubscribed resource passes cleanly
+        let mut clean_res = std::collections::BTreeMap::new();
+        clean_res.insert(
+            "file:///readme.md".to_string(),
+            WatchedResource {
+                uri: "file:///readme.md".to_string(),
+                descriptor: ResourceDescriptor {
+                    uri: "file:///readme.md".to_string(),
+                    name: "readme".to_string(),
+                    mime_type: "text/markdown".to_string(),
+                    size_bytes: 512,
+                    subscribable: true,
+                },
+                cache: VersionedCache::Empty,
+                subscription: Subscription::Unsubscribed,
+            },
+        );
+        let srv = mk_server(true, clean_res).expect("clean MCP server valid");
+        assert_eq!(srv.check_invariants(), Ok(()));
+        let _ = (
+            RpcErrorCode::RequestCancelled,
+            SessionLifecycleEvent::RecvInitialize,
+            SubscriptionEvent::Subscribe,
+        );
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("spec_lang_mcp_server_e2e");
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("mcp_server.rs");
+    let bin_path = tmp.join("mcp_server_bin");
+    fs::write(&rs_path, &rust_code).unwrap();
+
+    let rustc = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        rustc.status.success(),
+        "rustc failed on mcp_server/server.spec:\n{}",
+        String::from_utf8_lossy(&rustc.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "mcp_server e2e failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Python 3.11+ codegen & runtime check
+    let py_code = compile_file_to_python(&server_path).unwrap();
+    let py_path = tmp.join("mcp_server.py");
+    fs::write(&py_path, &py_code).unwrap();
+    let py_check = Command::new("python3")
+        .args([
+            "-c",
+            "import importlib.util, sys; spec = importlib.util.spec_from_file_location('mcp', sys.argv[1]); m = importlib.util.module_from_spec(spec); sys.modules['mcp'] = m; spec.loader.exec_module(m); assert m.is_supported_protocol_version(20250618) and not m.is_supported_protocol_version(20200101); assert m.should_emit_log(m.LogLevel.Warning, m.LogLevel.Error) and not m.should_emit_log(m.LogLevel.Error, m.LogLevel.Info); assert m.tool_needs_approval(m.ToolRiskClass.Destructive, False) and not m.tool_needs_approval(m.ToolRiskClass.ReadOnly, False); assert m.progress_within_total(5, True, 10) and not m.progress_within_total(11, True, 10)",
+        ])
+        .arg(&py_path)
+        .output()
+        .unwrap();
+    assert!(
+        py_check.status.success(),
+        "Python mcp_server test failed:\n{}",
+        String::from_utf8_lossy(&py_check.stderr)
     );
 
     let _ = fs::remove_dir_all(&tmp);

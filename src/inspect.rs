@@ -16,6 +16,7 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
     let active = collect_active_module_items(pkg);
 
     let mut type_aliases: Vec<(Option<&str>, &TypeAliasDef)> = Vec::new();
+    let mut type_unions: Vec<(Option<&str>, &TypeUnionDef)> = Vec::new();
     let mut types: Vec<(Option<&str>, &TypeDef)> = Vec::new();
     let mut machines: Vec<(Option<&str>, &EnumDef)> = Vec::new();
     let mut systems: Vec<(Option<&str>, &SystemDef)> = Vec::new();
@@ -31,6 +32,9 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
             match item {
                 Item::TypeAlias(ta) if allowed.contains(ta.name.as_str()) => {
                     type_aliases.push((Some(mod_key.as_str()), ta));
+                }
+                Item::TypeUnion(tu) if allowed.contains(tu.name.as_str()) => {
+                    type_unions.push((Some(mod_key.as_str()), tu));
                 }
                 Item::Type(t) if allowed.contains(t.name.as_str()) => {
                     types.push((Some(mod_key.as_str()), t));
@@ -55,6 +59,7 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
     for item in &pkg.root.items {
         match item {
             Item::TypeAlias(ta) => type_aliases.push((None, ta)),
+            Item::TypeUnion(tu) => type_unions.push((None, tu)),
             Item::Type(t) => types.push((None, t)),
             Item::Enum(e) => machines.push((None, e)),
             Item::System(s) => systems.push((None, s)),
@@ -70,13 +75,36 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
     writeln!(out, "  \"spec_hash\": {},", json_str(&spec_hash)).unwrap();
 
     // type_aliases
-    write_array(&mut out, 2, "type_aliases", &type_aliases, true, |out, (m, ta)| {
-        writeln!(out, "    {{").unwrap();
-        writeln!(out, "      \"name\": {},", json_str(&ta.name)).unwrap();
-        writeln!(out, "      \"target\": {},", json_str(&ta.target)).unwrap();
-        writeln!(out, "      \"module\": {}", json_opt_str(*m)).unwrap();
-        write!(out, "    }}").unwrap();
-    });
+    write_array(
+        &mut out,
+        2,
+        "type_aliases",
+        &type_aliases,
+        true,
+        |out, (m, ta)| {
+            writeln!(out, "    {{").unwrap();
+            writeln!(out, "      \"name\": {},", json_str(&ta.name)).unwrap();
+            writeln!(out, "      \"target\": {},", json_str(&ta.target)).unwrap();
+            writeln!(out, "      \"module\": {}", json_opt_str(*m)).unwrap();
+            write!(out, "    }}").unwrap();
+        },
+    );
+
+    // type_unions
+    write_array(
+        &mut out,
+        2,
+        "type_unions",
+        &type_unions,
+        true,
+        |out, (m, tu)| {
+            writeln!(out, "    {{").unwrap();
+            writeln!(out, "      \"name\": {},", json_str(&tu.name)).unwrap();
+            writeln!(out, "      \"module\": {},", json_opt_str(*m)).unwrap();
+            write_str_list(out, 6, "variants", &tu.variants, false);
+            write!(out, "    }}").unwrap();
+        },
+    );
 
     // types
     write_array(&mut out, 2, "types", &types, true, |out, (m, t)| {
@@ -114,19 +142,26 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
             .iter()
             .flat_map(|v| v.transitions.iter().map(move |t| (v.name.as_str(), t)))
             .collect();
-        write_array(out, 6, "transitions", &transitions, false, |out, (from, t)| {
-            writeln!(out, "        {{").unwrap();
-            writeln!(out, "          \"from\": {},", json_str(from)).unwrap();
-            writeln!(out, "          \"event\": {},", json_str(&t.event)).unwrap();
-            writeln!(out, "          \"to\": {},", json_str(&t.target)).unwrap();
-            writeln!(
-                out,
-                "          \"guard\": {}",
-                json_opt_str(t.guard.as_deref())
-            )
-            .unwrap();
-            write!(out, "        }}").unwrap();
-        });
+        write_array(
+            out,
+            6,
+            "transitions",
+            &transitions,
+            false,
+            |out, (from, t)| {
+                writeln!(out, "        {{").unwrap();
+                writeln!(out, "          \"from\": {},", json_str(from)).unwrap();
+                writeln!(out, "          \"event\": {},", json_str(&t.event)).unwrap();
+                writeln!(out, "          \"to\": {},", json_str(&t.target)).unwrap();
+                writeln!(
+                    out,
+                    "          \"guard\": {}",
+                    json_opt_str(t.guard.as_deref())
+                )
+                .unwrap();
+                write!(out, "        }}").unwrap();
+            },
+        );
 
         write!(out, "    }}").unwrap();
     });
@@ -170,33 +205,52 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
     });
 
     // invariants
-    write_array(&mut out, 2, "invariants", &invariants, true, |out, (m, inv)| {
-        writeln!(out, "    {{").unwrap();
-        writeln!(out, "      \"target\": {},", json_str(&inv.target)).unwrap();
-        writeln!(out, "      \"module\": {},", json_opt_str(*m)).unwrap();
-        write_array(out, 6, "clauses", &inv.clauses, false, |out, c| {
-            writeln!(out, "        {{").unwrap();
-            match c {
-                InvariantClause::State { state, exprs, .. } => {
-                    writeln!(out, "          \"kind\": \"state\",").unwrap();
-                    writeln!(out, "          \"state\": {},", json_str(state)).unwrap();
-                    write_str_list(out, 10, "exprs", exprs, false);
+    write_array(
+        &mut out,
+        2,
+        "invariants",
+        &invariants,
+        true,
+        |out, (m, inv)| {
+            writeln!(out, "    {{").unwrap();
+            writeln!(out, "      \"target\": {},", json_str(&inv.target)).unwrap();
+            writeln!(out, "      \"module\": {},", json_opt_str(*m)).unwrap();
+            write_array(out, 6, "clauses", &inv.clauses, false, |out, c| {
+                writeln!(out, "        {{").unwrap();
+                match c {
+                    InvariantClause::State { state, exprs, .. } => {
+                        writeln!(out, "          \"kind\": \"state\",").unwrap();
+                        writeln!(out, "          \"state\": {},", json_str(state)).unwrap();
+                        write_str_list(out, 10, "exprs", exprs, false);
+                    }
+                    InvariantClause::Transition {
+                        from,
+                        to,
+                        event,
+                        exprs,
+                        ..
+                    } => {
+                        writeln!(out, "          \"kind\": \"transition\",").unwrap();
+                        writeln!(out, "          \"from\": {},", json_str(from)).unwrap();
+                        writeln!(out, "          \"to\": {},", json_str(to)).unwrap();
+                        writeln!(
+                            out,
+                            "          \"event\": {},",
+                            json_opt_str(event.as_deref())
+                        )
+                        .unwrap();
+                        write_str_list(out, 10, "exprs", exprs, false);
+                    }
+                    InvariantClause::Global { expr, .. } => {
+                        writeln!(out, "          \"kind\": \"global\",").unwrap();
+                        writeln!(out, "          \"expr\": {}", json_str(expr)).unwrap();
+                    }
                 }
-                InvariantClause::Transition { from, to, exprs, .. } => {
-                    writeln!(out, "          \"kind\": \"transition\",").unwrap();
-                    writeln!(out, "          \"from\": {},", json_str(from)).unwrap();
-                    writeln!(out, "          \"to\": {},", json_str(to)).unwrap();
-                    write_str_list(out, 10, "exprs", exprs, false);
-                }
-                InvariantClause::Global { expr, .. } => {
-                    writeln!(out, "          \"kind\": \"global\",").unwrap();
-                    writeln!(out, "          \"expr\": {}", json_str(expr)).unwrap();
-                }
-            }
-            write!(out, "        }}").unwrap();
-        });
-        write!(out, "    }}").unwrap();
-    });
+                write!(out, "        }}").unwrap();
+            });
+            write!(out, "    }}").unwrap();
+        },
+    );
 
     // pure_fns
     write_array(&mut out, 2, "pure_fns", &pure_fns, true, |out, (m, f)| {
@@ -242,10 +296,14 @@ fn collect_active_module_items(pkg: &LoadedPackage) -> BTreeMap<&str, HashSet<&s
             let key = canonical_module_key(&u.module_path);
             if let Some((mod_key, _)) = pkg.modules.get_key_value(&key) {
                 for name in &u.items {
-                    if let Some(target_name) = find_declared_name(pkg.modules.get(mod_key).unwrap(), name) {
-                        if active.entry(mod_key.as_str()).or_default().insert(target_name) {
-                            queue.push_back((mod_key.as_str(), target_name));
-                        }
+                    if let Some(target_name) =
+                        find_declared_name(pkg.modules.get(mod_key).unwrap(), name)
+                        && active
+                            .entry(mod_key.as_str())
+                            .or_default()
+                            .insert(target_name)
+                    {
+                        queue.push_back((mod_key.as_str(), target_name));
                     }
                 }
             }
@@ -300,16 +358,18 @@ fn collect_active_module_items(pkg: &LoadedPackage) -> BTreeMap<&str, HashSet<&s
                 continue;
             }
             for it in &dep.items {
-                if let Item::Use(u) = it {
-                    if u.items.iter().any(|n| n == &ident) {
-                        let sub_key = canonical_module_key(&u.module_path);
-                        if let Some((sub_mod_key, sub_dep)) = pkg.modules.get_key_value(&sub_key) {
-                            if let Some(sub_name) = find_declared_name(sub_dep, &ident) {
-                                if active.entry(sub_mod_key.as_str()).or_default().insert(sub_name) {
-                                    queue.push_back((sub_mod_key.as_str(), sub_name));
-                                }
-                            }
-                        }
+                if let Item::Use(u) = it
+                    && u.items.iter().any(|n| n == &ident)
+                {
+                    let sub_key = canonical_module_key(&u.module_path);
+                    if let Some((sub_mod_key, sub_dep)) = pkg.modules.get_key_value(&sub_key)
+                        && let Some(sub_name) = find_declared_name(sub_dep, &ident)
+                        && active
+                            .entry(sub_mod_key.as_str())
+                            .or_default()
+                            .insert(sub_name)
+                    {
+                        queue.push_back((sub_mod_key.as_str(), sub_name));
                     }
                 }
             }
@@ -323,6 +383,7 @@ fn find_declared_name<'a>(file: &'a SpecFile, name: &str) -> Option<&'a str> {
     for item in &file.items {
         match item {
             Item::TypeAlias(ta) if ta.name == name => return Some(ta.name.as_str()),
+            Item::TypeUnion(tu) if tu.name == name => return Some(tu.name.as_str()),
             Item::Type(t) if t.name == name => return Some(t.name.as_str()),
             Item::Enum(e) if e.name == name => return Some(e.name.as_str()),
             Item::System(s) if s.name == name => return Some(s.name.as_str()),

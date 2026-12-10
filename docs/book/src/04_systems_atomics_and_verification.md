@@ -59,7 +59,7 @@ COUNTEREXAMPLE [examples/traffic_light.spec] in system `Intersection`:
 
 ## Coordinating Machines (`atomic`)
 
-To fix `Intersection`, declare **coordinated `atomic` blocks** inside the `system` ([`examples/coordinated_intersection.spec`](../../../examples/coordinated_intersection.spec)):
+To fix `Intersection`, declare **coordinated `atomic` blocks** inside the `system` ([`examples/coordinated_intersection.spec`](https://github.com/zacharyfrederick/spec-lang/blob/main/examples/coordinated_intersection.spec)):
 
 ```rust
 system CoordinatedIntersection {
@@ -117,7 +117,7 @@ fn cycle_lights() -> Result<(), TransitionError> {
 
 ## Wildcard `atomic` Steps (`* -> Target`) and Read-Only `require` Preconditions
 
-As systems grow beyond two machines, enumerating every `(from_a, from_b, from_c)` combination in separate `atomic` blocks leads to combinatorial duplication, and guarding an action on another machine's state without mutating it would otherwise require fake self-loop events. `spec-lang` solves both directly inside `atomic` blocks ([`examples/safety_interlock.spec`](../../../examples/safety_interlock.spec)):
+As systems grow beyond two machines, enumerating every `(from_a, from_b, from_c)` combination in separate `atomic` blocks leads to combinatorial duplication, and guarding an action on another machine's state without mutating it would otherwise require fake self-loop events. `spec-lang` solves both directly inside `atomic` blocks ([`examples/safety_interlock.spec`](https://github.com/zacharyfrederick/spec-lang/blob/main/examples/safety_interlock.spec)):
 
 ```rust
 system SafetyInterlock {
@@ -156,5 +156,12 @@ system SafetyInterlock {
 - **`specc verify`:** Enables the `atomic` action only in composite states where all `require` clauses evaluate to `true` — **without** mutating the required fields and **without** treating read-only fields as atomic-locked if no `atomic` step mutates them.
 - **Generated Rust / Python:** Evaluates every `require` clause at the very top of the generated method (before cloning or mutating any field) and returns `Err(TransitionError::GuardFailed("<expr>"))` in Rust (or raises `TransitionError("GuardFailed: <expr>")` in Python) if any precondition fails.
 - **`specc inspect --json`:** Exposes `"requires": [...]` alongside `"steps": [...]` (with `"from": "*"` for wildcard steps) on every `atomic` entry.
+
+### Verifier Diagnostics (Skipped Systems & Warnings)
+
+`specc verify` also surfaces structural hygiene issues without hiding silent gaps:
+- **Skipped systems:** If a `system` has no state-level enum invariants (e.g., only `forall`/`count`/`sum` collection invariants or no invariants at all), `specc verify` prints `skipped: <file> system \`Name\` (...)` so you always know which systems were model-checked.
+- **Unwired enum fields:** Inside a verified `system` with `atomic` actions, any enum field referenced by no `atomic` step, no `require`, and no state invariant triggers a warning because it multiplies the BFS state space without participating in verification.
+- **Blocked multi-step wildcards:** If a multi-step `atomic` has a wildcard step `<field>: * -> <Target> on <Event>;` that fails to match a reachable non-terminal state while `require`s and all other steps match, `specc verify` warns so missing transitions on wildcard targets are caught immediately.
 
 Next: [Chapter 5: Invariants, `is Variant`, and Collection Logic →](05_invariants_and_collections.md)

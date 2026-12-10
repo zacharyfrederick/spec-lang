@@ -1,44 +1,76 @@
-# spec-lang
+<div align="center">
 
-A compact, Rust-like specification language and zero-dependency v1 compiler (`specc`) that compiles **state machines, guards, invariants, composed systems, and typed `implement;` holes** to **Rust** or **Python 3.11+**.
+# `spec-lang`
 
-> **Read the Book:** Start with **[The `spec-lang` Book](docs/book/src/SUMMARY.md)** (`mdbook serve docs/book --open`), or browse **[12+ real-world examples](docs/examples.md)**.
+**A compact, Rust-like specification language and zero-dependency compiler (`specc`) that verifies state machines, invariants, and composed systems — then compiles them to standalone Rust or Python 3.11+ with typed `implement;` holes.**
 
-Every primitive listed in this README is parsed, graph-checked, and compiled to standalone Rust or Python 3.11+.
+[![CI](https://github.com/zacharyfrederick/spec-lang/actions/workflows/ci.yml/badge.svg)](https://github.com/zacharyfrederick/spec-lang/actions/workflows/ci.yml)
+[![Book](https://github.com/zacharyfrederick/spec-lang/actions/workflows/book.yml/badge.svg)](https://zacharyfrederick.github.io/spec-lang/)
+[![License: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](LICENSE-MIT)
+[![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](Cargo.toml)
+[![Zero Dependencies](https://img.shields.io/badge/dependencies-0-brightgreen.svg)](Cargo.toml)
 
-## Why
+[**Read The Book**](https://zacharyfrederick.github.io/spec-lang/) · [**Runnable Projects**](examples/projects/) · [**Example Catalog**](docs/examples.md) · [**VS Code Syntax**](editors/vscode/) · [**Agent Skill**](.agents/skills/spec-lang/SKILL.md)
+
+</div>
+
+<p align="center">
+  <img src="assets/demo.gif" alt="spec-lang terminal demo: specc verify catching a counterexample, proving the atomic fix safe, and compiling to Rust and Python" width="840" />
+</p>
+
+Every primitive in this README is parsed, graph-checked, model-checked (`specc verify`), and compiled to standalone **Rust** (edition 2024) or **Python 3.11+** with zero external crate dependencies.
+
+---
+
+## Why `spec-lang`?
 
 In AI-assisted coding, the bottleneck is no longer writing code — it is **reviewing it and staying aligned**. When an LLM writes 1,500 lines of imperative Python or Rust across ten files, subtle state bugs slip through review, and three prompts later the agent quietly breaks an invariant you agreed on.
 
-`spec-lang` turns the `.spec` file into an **executable contract between you and the LLM**, optimized for fast human reading and strict compiler enforcement:
+`spec-lang` turns a short `.spec` file into an **executable contract between you and the LLM**, optimized for fast human reading and strict compiler enforcement:
 
-1. **The LLM drafts the `.spec` (or you write it together)** — usually 50–200 lines covering states, legal transitions, guards, invariants, and side-effect signatures.
-2. **You read and edit the spec in minutes, not hours** — every legal state, edge case, and rule is right in front of you in plain sight, so you and the LLM are always aligned before any implementation code is written.
-3. **`specc` locks in the agreement** — checks the graph, model-checks finite systems (`specc verify`), and compiles the spec into standalone **Rust** or **Python 3.11+** (`enum`/dataclass states, `Event` types, guarded transitions, runtime invariant checks, `system` structs, and a `Holes` trait/Protocol).
-4. **The LLM fills only the typed `implement;` holes** — implementing pure logic and I/O in a separate file, unable to bypass the state machine or drift from the invariants. And in future sessions, any new agent can read one short `.spec` file to immediately understand the laws of the system.
+1. **Draft the `.spec` first (50–200 lines)** — states, legal transitions, guards, invariants, and side-effect signatures live on one screen.
+2. **Verify before writing app code** — `specc check` catches unreachable/dead states, and `specc verify` runs BFS model checking to print the shortest counterexample trace if an invariant can ever break.
+3. **Compile to standalone Rust or Python 3.11+** — `specc build` emits checked `enum`/dataclass state machines, `Event` types, runtime invariant enforcement, `system` structs, and typed `Holes` traits/Protocols protected by dual `spec-hash` + `body-hash` verification.
+4. **Box implementation code behind `implement;` holes** — humans or LLMs implement leaf logic and I/O in a separate `holes.{rs,py}` file, physically unable to bypass the state machine or drift from invariants across sessions.
+
+---
+
+## Install
+
+```bash
+# Install directly from GitHub (requires Rust 1.88+)
+cargo install --git https://github.com/zacharyfrederick/spec-lang
+
+# Or clone and install locally (builds offline in <1s, 0 external crates)
+git clone https://github.com/zacharyfrederick/spec-lang.git
+cd spec-lang && cargo install --path .
+```
+
+Prebuilt binaries for **macOS (Apple Silicon / Intel)**, **Linux (`x86_64` / `aarch64`)**, and **Windows (`x86_64`)** are attached to every [GitHub Release](https://github.com/zacharyfrederick/spec-lang/releases).
+
+---
 
 ## Quickstart
 
 ```bash
-# Install `specc` locally onto your PATH
-cargo install --path .
-
 # Scaffold a ready-to-run Cargo project wired to app.spec
 specc new my-app && cd my-app && cargo test
 
-# Validate a file or an entire directory of specs
+# Validate a file or directory of specs
 specc check examples/
 
-# Static BFS model-check (prints shortest counterexample trace if an invariant can be broken!)
+# Static BFS model-check (prints shortest counterexample trace if an invariant can break!)
 specc verify examples/traffic_light.spec
+specc verify examples/coordinated_intersection.spec
 
-# Compile + run tests in one command (Rust or Python)
+# Compile + run tests in one command (Rust or Python 3.11+)
 specc test examples/api_gateway.spec
 specc test --target python examples/ibkr_order_entry/order_entry.spec
 
 # Build generated Rust or Python + scaffold starter Holes (won't overwrite existing holes)
 specc build examples/webhook_retrying.spec -o src/gen_spec.rs --holes src/holes.rs
 specc build examples/webhook_retrying.spec --serde -o src/gen_spec.rs
+specc build examples/perp_trader/terminal.spec --serde --reactive leptos --reactive-cfg leptos -o src/gen_spec.rs
 specc build examples/webhook_retrying.spec --target python -o gen_spec.py --holes holes.py
 
 # Inspect a spec's state machines, types, invariants, and holes as JSON
@@ -52,41 +84,70 @@ specc std
 specc std resilience
 ```
 
-## Primitives (v1 — 100% compiled)
+---
+
+## Runnable Starter Projects
+
+Want to see a complete wired app (`.spec` → `gen_spec` → `holes` → runnable binary + tests)?
+
+| Target | Project | What It Shows |
+| :--- | :--- | :--- |
+| **Rust (Cargo)** | [`examples/projects/rust-vending-machine/`](examples/projects/rust-vending-machine/) | `enum` + `when` guards + monotonic coin invariants + `* -> OutOfService` wildcard + `Holes` trait + `cargo test` |
+| **Python 3.11+** | [`examples/projects/python-webhook-worker/`](examples/projects/python-webhook-worker/) | Composes `std::resilience::Retrying` + `Holes` Protocol + pure spec helper + `unittest` suite |
+
+```bash
+# Try the Rust project
+cargo test --manifest-path examples/projects/rust-vending-machine/Cargo.toml
+cargo run  --manifest-path examples/projects/rust-vending-machine/Cargo.toml
+
+# Try the Python project
+python3 examples/projects/python-webhook-worker/worker.py
+python3 -m unittest discover -s examples/projects/python-webhook-worker -p "test_*.py" -v
+```
+
+---
+
+## Primitives (v1 — 100% Compiled)
 
 | Primitive | Role |
 | :--- | :--- |
 | `use` | Rust-style imports from embedded `std::*` or local `self::*` / `super::*` `.spec` modules |
-| `type` | Domain data structures (`pub struct`) and type aliases (`type Name = TargetType;`) |
+| `type` | Domain structs (`pub struct`), type aliases (`type Name = TargetType;`), and closed value sum types (`type Role = Entry \| Stop \| Exit;`) |
 | `enum` | State machines with per-state typed payloads (`pub enum` + `Event` + `META` + `transition()` / `transition_audited()`) |
 | `->` / `-> !` | Allowed state transitions and terminal states (`is_terminal()`) |
-| `on` | Event that triggers a transition |
+| `on` | Event that triggers a transition (also optional scope on transition invariants: `From -> To on Event { ... }`) |
 | `when` | Guard condition compiled into `transition()` |
 | `system` | Struct composing multiple machines with initial states (`new()`, `check_invariants()`, and `atomic` blocks with `* -> Target` wildcards & `require` preconditions) |
-| `invariant` | State, transition (`From -> To`), and `system` invariants (`is Variant`, `forall`, filtered `sum(... where ...)`, `count`) |
+| `invariant` | State, transition (`From -> To [on Event]`), and `system` invariants (`is Variant`, `forall`, filtered `sum(... where ...)`, `count`) |
 | `fn ... = <expr>;` | Single-expression pure spec helper (`pub fn` / `def`, usable inside `when` guards & `invariant`s) |
 | `fn` / `effect` / `async effect` + `implement;` | Pure vs. I/O typed holes compiled into `Holes` plus category-split `PureHoles`, `EffectHoles`, and native async `AsyncHoles` traits/Protocols |
 
+---
+
 ## Standard Library (`std`)
 
-`specc` bundles five verified standard library modules directly into the compiler binary:
+`specc` bundles six verified standard library modules directly into the compiler binary:
 
 - **`std::resilience`** — `Retrying<Req, Res>`, `CircuitBreaker`, `TokenBucket`, `Bulkhead`
 - **`std::sync`** — `Lease` (monotonic fencing tokens), `Idempotency<Res>`, `Outbox<Msg>`, `VersionedCache<T>`, `TwoPhaseCommit`
 - **`std::flow`** — `Approval<Action>`, `SagaStep<Out>`, `Job<In, Out>`
 - **`std::net`** — `Connection`, `StreamCursor` (strictly monotonic sequence numbers), `Subscription` (watcher-guarded streaming)
 - **`std::ops`** — `GracefulShutdown` (drains to `in_flight == 0`), `FeatureFlag`
+- **`std::ui`** — `InputFocus<M>`, `PointerCapture<T>`, `EpochFetch<T>`, `SyncedFeed<T>`, `DraftSubmit<Draft, Intent>`, `SavedDraft<T>`, `Optimistic<T>`, `ArmedCommit<Target>`, `StreamViewport`
 
 ```rust
 use std::resilience::{CircuitBreaker, TokenBucket, Bulkhead};
 use std::net::{Connection, StreamCursor};
 use std::ops::GracefulShutdown;
 use std::sync::{Idempotency, VersionedCache};
+use std::ui::{InputFocus, PointerCapture, EpochFetch, SyncedFeed, DraftSubmit, ArmedCommit};
 ```
+
+---
 
 ## Complete Example (Golden Test)
 
-The spec below exercises all 8 v1 primitives in one system. It is extracted directly from this README by `tests/compiler_tests.rs`, diffed against the checked-in output in [`tests/golden/readme_example.rs`](tests/golden/readme_example.rs), and compiled + executed with `rustc --test`.
+The spec below exercises the core v1 primitives in one system. It is extracted directly from this README by `tests/compiler_tests.rs`, diffed against the checked-in output in [`tests/golden/readme_example.rs`](tests/golden/readme_example.rs), and compiled + executed with `rustc --test`.
 
 <!-- golden-spec:start -->
 ```rust
@@ -149,37 +210,63 @@ effect submit_order(ticker: String, qty: u64) -> Result<String, String> implemen
 ```
 <!-- golden-spec:end -->
 
-## Repository Layout
+---
 
-See [`docs/examples.md`](docs/examples.md) for the full catalog of 10 real-world example specifications (auth, escrow, canary rollouts, LLM agents, distributed locks, trading, webhooks, and pipelines).
+## Editor Support & AI Coding Agents
+
+- **GitHub syntax highlighting:** `.spec` files highlight automatically on GitHub via [`.gitattributes`](.gitattributes).
+- **VS Code / Cursor / Antigravity extension:** install [`editors/vscode/`](editors/vscode/) for dedicated `.spec` syntax highlighting (`type`, `enum`, `system`, `invariant`, `atomic`, `require`, `when`, `implement;`, `prev`/`next`, `-> !`).
+- **AI Agent Skill:** copy or symlink [`.agents/skills/spec-lang/`](.agents/skills/spec-lang/SKILL.md) into your project or global skills directory so Claude Code, Codex, Cursor, or Antigravity automatically follows the spec-first workflow (`specc check` → `specc verify` → `specc build` → fill `holes`).
+
+---
+
+## Documentation & Repository Layout
+
+- **The Book:** [**Read online**](https://zacharyfrederick.github.io/spec-lang/) or run `mdbook serve docs/book --open` locally ([`docs/book/src/SUMMARY.md`](docs/book/src/SUMMARY.md)).
+- **Example Catalog:** Browse **15+ standalone specs** and **4 multi-file architectures** (Trading Desk, IBKR Order Entry, Zero-Custody Perp Trader, and MCP Server) in [`docs/examples.md`](docs/examples.md).
 
 ```text
+├── .agents/skills/spec-lang/    # AI coding agent skill for spec-first workflows
+├── assets/                      # Terminal demo GIF & social preview banner
 ├── docs/
+│   ├── book/                    # The spec-lang Book (mdBook)
 │   ├── design.md                # Thesis, tradeoffs, and v2/v3 roadmap
-│   ├── examples.md              # Catalog of all 11 real-world example specs
+│   ├── examples.md              # Catalog of standalone, multi-file, and starter examples
 │   └── compiler.spec            # Self-hosting spec of the compiler itself
-├── std/                         # Embedded standard library (.spec modules)
+├── editors/vscode/              # VS Code / Cursor TextMate grammar for .spec files
+├── std/                         # 6 embedded standard library modules (.spec)
 │   ├── resilience.spec          # Retrying, CircuitBreaker, TokenBucket, Bulkhead
 │   ├── sync.spec                # Lease, Idempotency, Outbox, VersionedCache, TwoPhaseCommit
 │   ├── flow.spec                # Approval, SagaStep, Job
-│   ├── net.spec                 # Connection, StreamCursor
-│   └── ops.spec                 # GracefulShutdown, FeatureFlag
-├── examples/                    # 11 end-to-end tested .spec programs
+│   ├── net.spec                 # Connection, StreamCursor, Subscription
+│   ├── ops.spec                 # GracefulShutdown, FeatureFlag
+│   └── ui.spec                  # InputFocus, PointerCapture, EpochFetch, SyncedFeed, ...
+├── examples/                    # 15+ standalone specs, 4 multi-file systems & 2 starter projects
+│   └── projects/                # Complete runnable Rust (Cargo) and Python 3.11+ apps
 ├── src/
-│   ├── main.rs                  # CLI (`specc check` / `verify` / `build` / `inspect` / `test`)
+│   ├── main.rs                  # CLI (`specc check` / `verify` / `build` / `inspect` / `test` / `new` / `std`)
 │   ├── lib.rs                   # Library entrypoints
-│   ├── ast.rs                   # AST / IR definitions
-│   ├── lexer.rs                 # Tokenizer
-│   ├── parser.rs                # Recursive-descent parser
-│   ├── loader.rs                # Embedded std + local `use` module loader
+│   ├── ast.rs / lexer.rs / parser.rs / loader.rs
 │   ├── check.rs                 # State-graph & cross-module validator
 │   ├── verify.rs                # Static BFS model checker (`specc verify`)
 │   ├── inspect.rs               # Zero-dependency JSON spec introspection (`specc inspect`)
-│   ├── codegen.rs               # Rust codegen (`--target rust`, opt-in `--serde`, FSM `META` & `transition_audited`)
+│   ├── codegen.rs               # Rust codegen (`--serde`, `--reactive leptos`, `META`, `transition_audited`)
 │   └── codegen_python.rs        # Python 3.11+ codegen (`--target python`)
 └── tests/
-    ├── cli_tests.rs             # CLI tests (check, build --holes, test, new, std)
-    ├── compiler_tests.rs        # Graph validation, golden diff, and rustc e2e tests
-    └── golden/
-        └── readme_example.rs    # Checked-in compiled output of the README example
+    ├── cli_tests.rs             # CLI integration tests
+    ├── compiler_tests.rs        # Graph validation, golden diff, and Rust/Python e2e tests
+    └── golden/readme_example.rs # Checked-in compiled output of the README example
 ```
+
+---
+
+## Contributing & License
+
+Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md) and [`CHANGELOG.md`](CHANGELOG.md).
+
+Dual-licensed under either of:
+
+- **MIT License** ([`LICENSE-MIT`](LICENSE-MIT))
+- **Apache License, Version 2.0** ([`LICENSE-APACHE`](LICENSE-APACHE))
+
+at your option.

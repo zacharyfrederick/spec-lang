@@ -1,0 +1,161 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "spec-lang",
+  "scopeName": "source.spec-lang",
+  "patterns": [
+    { "include": "#comments" },
+    { "include": "#strings" },
+    { "include": "#numbers" },
+    { "include": "#booleans" },
+    { "include": "#imports" },
+    { "include": "#declarations" },
+    { "include": "#transitions" },
+    { "include": "#keywords" },
+    { "include": "#builtins" },
+    { "include": "#types" },
+    { "include": "#functions" },
+    { "include": "#operators" }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.spec-lang",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.spec-lang",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "strings": {
+      "name": "string.quoted.double.spec-lang",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.spec-lang",
+          "match": "\\\\."
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.spec-lang",
+          "match": "\\b0x[0-9a-fA-F_]+\\b"
+        },
+        {
+          "name": "constant.numeric.float.spec-lang",
+          "match": "\\b[0-9][0-9_]*\\.[0-9][0-9_]*\\b"
+        },
+        {
+          "name": "constant.numeric.integer.spec-lang",
+          "match": "\\b[0-9][0-9_]*\\b"
+        }
+      ]
+    },
+    "booleans": {
+      "name": "constant.language.boolean.spec-lang",
+      "match": "\\b(true|false)\\b"
+    },
+    "imports": {
+      "match": "\\b(use)\\s+(std|self|super)\\b",
+      "captures": {
+        "1": { "name": "keyword.control.import.spec-lang" },
+        "2": { "name": "support.module.spec-lang" }
+      }
+    },
+    "declarations": {
+      "patterns": [
+        {
+          "match": "\\b(type|enum|system|invariant)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.type.spec-lang" },
+            "2": { "name": "entity.name.type.spec-lang" }
+          }
+        },
+        {
+          "match": "\\b(async\\s+)?(fn|effect)\\s+([a-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "storage.modifier.async.spec-lang" },
+            "2": { "name": "storage.type.function.spec-lang" },
+            "3": { "name": "entity.name.function.spec-lang" }
+          }
+        },
+        {
+          "match": "\\b(atomic)\\s+([a-z_][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.atomic.spec-lang" },
+            "2": { "name": "entity.name.function.spec-lang" }
+          }
+        }
+      ]
+    },
+    "transitions": {
+      "patterns": [
+        {
+          "name": "keyword.operator.terminal.spec-lang",
+          "match": "->\\s*!"
+        },
+        {
+          "name": "keyword.operator.transition.spec-lang",
+          "match": "->|=>"
+        },
+        {
+          "match": "\\b(on)\\s+([A-Z][A-Za-z0-9_]*)",
+          "captures": {
+            "1": { "name": "keyword.control.event.spec-lang" },
+            "2": { "name": "entity.name.tag.event.spec-lang" }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "keyword.control.spec-lang",
+          "match": "\\b(use|on|when|where|in|is|forall|atomic|require|if|else)\\b"
+        },
+        {
+          "name": "keyword.other.hole.spec-lang",
+          "match": "\\b(implement)\\b"
+        },
+        {
+          "name": "storage.type.spec-lang",
+          "match": "\\b(type|enum|system|invariant|fn|effect|async)\\b"
+        },
+        {
+          "name": "variable.language.spec-lang",
+          "match": "\\b(prev|next|self|super|std)\\b"
+        }
+      ]
+    },
+    "builtins": {
+      "patterns": [
+        {
+          "name": "support.function.builtin.spec-lang",
+          "match": "\\b(sum|count)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "storage.type.primitive.spec-lang",
+          "match": "\\b(bool|u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|String|Vec|Map|Set|Option|Result)\\b"
+        }
+      ]
+    },
+    "types": {
+      "name": "entity.name.type.spec-lang",
+      "match": "\\b[A-Z][A-Za-z0-9_]*\\b"
+    },
+    "functions": {
+      "name": "entity.name.function.call.spec-lang",
+      "match": "\\b[a-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    "operators": {
+      "name": "keyword.operator.spec-lang",
+      "match": "(::|==|!=|<=|>=|&&|\\|\\||[+\\-*/%!<>=|])"
+    }
+  }
+}

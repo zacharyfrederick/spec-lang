@@ -1,0 +1,41 @@
+{
+  "name": "spec-lang",
+  "displayName": "spec-lang",
+  "description": "Syntax highlighting for spec-lang (.spec) formal specifications",
+  "version": "0.1.0",
+  "publisher": "spec-lang",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zacharyfrederick/spec-lang.git"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "spec-lang",
+        "aliases": [
+          "spec-lang",
+          "Spec Lang",
+          "spec"
+        ],
+        "extensions": [
+          ".spec"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "spec-lang",
+        "scopeName": "source.spec-lang",
+        "path": "./syntaxes/spec-lang.tmLanguage.json"
+      }
+    ]
+  }
+}

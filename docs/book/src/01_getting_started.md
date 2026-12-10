@@ -2,14 +2,21 @@
 
 ## Installing `specc`
 
-`specc` has zero external dependencies and compiles in under a second with any recent Rust toolchain (Rust edition 2024):
+`specc` has zero external dependencies and compiles in under a second with any recent Rust toolchain (Rust 1.88+, edition 2024):
 
 ```bash
-cd spec-lang
-cargo install --path .
+# Install directly from GitHub
+cargo install --git https://github.com/zacharyfrederick/spec-lang
+
+# Or build from a local clone
+git clone https://github.com/zacharyfrederick/spec-lang.git
+cd spec-lang && cargo install --path .
+
 specc --version
 # specc 0.1.0
 ```
+
+Prebuilt binaries for macOS, Linux, and Windows are also available on [GitHub Releases](https://github.com/zacharyfrederick/spec-lang/releases). For `.spec` syntax highlighting in VS Code or Cursor, install the bundled extension in [`editors/vscode/`](https://github.com/zacharyfrederick/spec-lang/tree/main/editors/vscode).
 
 ---
 

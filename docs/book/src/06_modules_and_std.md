@@ -6,7 +6,7 @@ Once your specs grow past a single machine, you shouldn't keep rewriting retries
 
 ## Importing from `std::*`
 
-`spec-lang` bundles five verified standard library modules directly inside the `specc` binary. Import items with Rust-style `use` syntax:
+`spec-lang` bundles six verified standard library modules directly inside the `specc` binary. Import items with Rust-style `use` syntax:
 
 ```rust
 use std::resilience::Retrying;
@@ -45,8 +45,8 @@ use std::sync::{Idempotency, VersionedCache};
 ## Browsing `std` from the CLI
 
 ```bash
-specc std            # list all 5 modules and their exports
-specc std net        # print std/net.spec
+specc std            # list all 6 modules and their exports
+specc std ui         # print std/ui.spec
 ```
 
 | Module | Exports | Plain-English Purpose |
@@ -56,6 +56,9 @@ specc std net        # print std/net.spec
 | **`std::flow`** | `Approval<Action>`, `SagaStep<Out>`, `Job<In, Out>` | Human sign-off (`Pending -> Approved / Denied / Expired`); reversible workflow step; background job with lease expiration |
 | **`std::net`** | `Connection`, `StreamCursor`, `Subscription` | Bounded reconnects + permanent `Closed`; ordered stream rejecting duplicate sequence numbers; live subscription that refuses `Unsubscribe` while `watchers > 0` |
 | **`std::ops`** | `GracefulShutdown`, `FeatureFlag` | Service shutdown that drains `in_flight` to `0` before `Stopped`; rollout flag with `pct` in `1..=100` |
+| **`std::ui`** | `InputFocus<M>`, `PointerCapture<T>`, `EpochFetch<T>`, `SyncedFeed<T>`, `DraftSubmit<Draft, Intent>`, `SavedDraft<T>`, `Optimistic<T>`, `ArmedCommit<Target>`, `StreamViewport` | Single-owner keyboard/modal focus & pointer capture; monotonic-epoch async queries & live snapshot+delta feeds; validated forms, dirty-tracked settings, optimistic rollbacks, two-phase armed confirmations, and follow/pinned stream viewports |
+
+> **Frontend UX Rule of Thumb:** Put instant, unconstrained UI preferences (themes, active tabs, filters, sidebar toggles) in plain `type` unions and structs with `invariant` bounds—not state machines. Reserve `std::ui` machines for attention/pointer ownership, async races, form/settings lifecycles, and safety-interlocked actions, and push DOM/Canvas rendering behind `EffectHoles` / `PureHoles` (see [`examples/perp_terminal_ux.spec`](https://github.com/zacharyfrederick/spec-lang/blob/main/examples/perp_terminal_ux.spec)).
 
 ---
 

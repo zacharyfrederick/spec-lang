@@ -5,7 +5,7 @@ use std::process::{self, Command};
 
 use spec_lang::ast::Item;
 use spec_lang::codegen::{
-    CodegenOptions, generate_holes_scaffold, generate_rust_package,
+    CodegenOptions, ReactiveTarget, generate_holes_scaffold, generate_rust_package,
     generate_rust_package_with_options,
 };
 use spec_lang::codegen_python::{generate_python_holes_scaffold, generate_python_package};
@@ -58,6 +58,8 @@ COMMANDS:
     build <file.spec> [OPTS]   Compile a .spec file to Rust or Python
                                  --target <rust|python>  Codegen target (default: rust)
                                  --serde                 Derive serde::Serialize/Deserialize (rust only)
+                                 --reactive <leptos>     Emit fine-grained reactive stores (rust only)
+                                 --reactive-cfg <feat>   Gate emitted reactive stores behind #[cfg(feature = \"<feat>\")]
                                  -o <out>                Write output to file (default: stdout)
                                  --check                 Verify <out> matches spec & was not hand-edited
                                  --holes <file>          Scaffold starter Holes (no overwrite)
@@ -135,7 +137,11 @@ fn cmd_check(args: &[String]) {
     }
 
     if failed > 0 {
-        eprintln!("\ncheck failed: {}/{} spec(s) had errors", failed, files.len());
+        eprintln!(
+            "\ncheck failed: {}/{} spec(s) had errors",
+            failed,
+            files.len()
+        );
         process::exit(1);
     }
 }
@@ -192,7 +198,21 @@ fn cmd_verify(args: &[String]) {
                         );
                     }
                 }
-                if report.systems.is_empty() && report.deadlocks.is_empty() {
+                for skipped in &report.skipped_systems {
+                    println!(
+                        "skipped: {} system `{}` ({})",
+                        input.display(),
+                        skipped.system,
+                        skipped.reason
+                    );
+                }
+                for warn in &report.warnings {
+                    eprintln!("warning [{}]: {}", input.display(), warn);
+                }
+                if report.systems.is_empty()
+                    && report.skipped_systems.is_empty()
+                    && report.deadlocks.is_empty()
+                {
                     println!("verified: {} (0 deadlocks)", input.display());
                 }
                 if report.has_failures() {
@@ -209,7 +229,11 @@ fn cmd_verify(args: &[String]) {
     }
 
     if failed > 0 {
-        eprintln!("\nverify failed: {}/{} spec(s) found violations", failed, files.len());
+        eprintln!(
+            "\nverify failed: {}/{} spec(s) found violations",
+            failed,
+            files.len()
+        );
         process::exit(1);
     }
 }
@@ -217,7 +241,7 @@ fn cmd_verify(args: &[String]) {
 fn cmd_build(args: &[String]) {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "Usage: specc build <file.spec> [--target rust|python] [--serde] [-o <output>] [--check] [--holes <holes>] [--force]"
+            "Usage: specc build <file.spec> [--target rust|python] [--serde] [--reactive leptos] [--reactive-cfg <feature>] [-o <output>] [--check] [--holes <holes>] [--force]"
         );
         return;
     }
@@ -229,6 +253,8 @@ fn cmd_build(args: &[String]) {
     let mut force = false;
     let mut check_sync = false;
     let mut serde = false;
+    let mut reactive = ReactiveTarget::None;
+    let mut reactive_cfg: Option<String> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -269,6 +295,43 @@ fn cmd_build(args: &[String]) {
                 serde = true;
                 i += 1;
             }
+            "--reactive" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected 'leptos' after '--reactive'");
+                    process::exit(2);
+                }
+                match args[i + 1].as_str() {
+                    "leptos" => reactive = ReactiveTarget::Leptos,
+                    other => {
+                        eprintln!(
+                            "error: unsupported reactive target '{}' (expected 'leptos')",
+                            other
+                        );
+                        process::exit(2);
+                    }
+                }
+                i += 2;
+            }
+            "--reactive-cfg" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected Cargo feature name after '--reactive-cfg'");
+                    process::exit(2);
+                }
+                let feat = args[i + 1].trim();
+                if feat.is_empty()
+                    || !feat
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                {
+                    eprintln!(
+                        "error: invalid feature name '{}' after '--reactive-cfg'",
+                        args[i + 1]
+                    );
+                    process::exit(2);
+                }
+                reactive_cfg = Some(feat.to_string());
+                i += 2;
+            }
             other if !other.starts_with('-') && input.is_none() => {
                 input = Some(PathBuf::from(other));
                 i += 1;
@@ -286,12 +349,25 @@ fn cmd_build(args: &[String]) {
     };
 
     if target != "rust" && target != "python" {
-        eprintln!("error: unsupported target '{}' (expected 'rust' or 'python')", target);
+        eprintln!(
+            "error: unsupported target '{}' (expected 'rust' or 'python')",
+            target
+        );
         process::exit(2);
     }
 
     if serde && target != "rust" {
         eprintln!("error: '--serde' is only supported for '--target rust'");
+        process::exit(2);
+    }
+
+    if reactive != ReactiveTarget::None && target != "rust" {
+        eprintln!("error: '--reactive' is only supported for '--target rust'");
+        process::exit(2);
+    }
+
+    if reactive_cfg.is_some() && reactive == ReactiveTarget::None {
+        eprintln!("error: '--reactive-cfg' requires '--reactive leptos'");
         process::exit(2);
     }
 
@@ -343,12 +419,24 @@ fn cmd_build(args: &[String]) {
     let generated = if target == "python" {
         generate_python_package(&pkg)
     } else {
-        generate_rust_package_with_options(&pkg, CodegenOptions { serde })
+        generate_rust_package_with_options(
+            &pkg,
+            CodegenOptions {
+                serde,
+                reactive,
+                reactive_cfg,
+            },
+        )
     };
 
     if let Some(path) = &out_path {
         write_with_parents(path, &generated);
-        println!("built ({}): {} -> {}", target, input.display(), path.display());
+        println!(
+            "built ({}): {} -> {}",
+            target,
+            input.display(),
+            path.display()
+        );
     } else {
         print!("{}", generated);
     }
@@ -433,7 +521,10 @@ fn cmd_test(args: &[String]) {
         }
     }
     if target != "rust" && target != "python" {
-        eprintln!("error: unsupported target '{}' (expected 'rust' or 'python')", target);
+        eprintln!(
+            "error: unsupported target '{}' (expected 'rust' or 'python')",
+            target
+        );
         process::exit(2);
     }
 
@@ -446,10 +537,7 @@ fn cmd_test(args: &[String]) {
 
     let mut failed = 0;
     for (idx, input) in files.iter().enumerate() {
-        let stem = input
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .unwrap_or("spec");
+        let stem = input.file_stem().and_then(|s| s.to_str()).unwrap_or("spec");
 
         if target == "python" {
             let py_code = match compile_file_to_python(input) {
@@ -542,7 +630,11 @@ fn cmd_test(args: &[String]) {
         eprintln!("\ntest failed: {}/{} spec(s) failed", failed, files.len());
         process::exit(1);
     }
-    println!("\nall {} spec(s) compiled and passed ({})", files.len(), target);
+    println!(
+        "\nall {} spec(s) compiled and passed ({})",
+        files.len(),
+        target
+    );
 }
 
 fn cmd_new(args: &[String]) {
@@ -695,6 +787,7 @@ fn cmd_std(args: &[String]) {
                 }
                 Item::Type(t) => Some(t.name.clone()),
                 Item::TypeAlias(ta) => Some(ta.name.clone()),
+                Item::TypeUnion(tu) => Some(tu.name.clone()),
                 _ => None,
             })
             .collect();
@@ -704,17 +797,16 @@ fn cmd_std(args: &[String]) {
 }
 
 fn write_with_parents(path: &Path, content: &str) {
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                eprintln!(
-                    "error: failed to create directory '{}': {}",
-                    parent.display(),
-                    e
-                );
-                process::exit(1);
-            }
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+        && let Err(e) = fs::create_dir_all(parent)
+    {
+        eprintln!(
+            "error: failed to create directory '{}': {}",
+            parent.display(),
+            e
+        );
+        process::exit(1);
     }
     if let Err(e) = fs::write(path, content) {
         eprintln!("error: failed to write '{}': {}", path.display(), e);

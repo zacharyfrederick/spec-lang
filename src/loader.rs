@@ -10,8 +10,9 @@ const STD_SYNC: &str = include_str!("../std/sync.spec");
 const STD_FLOW: &str = include_str!("../std/flow.spec");
 const STD_NET: &str = include_str!("../std/net.spec");
 const STD_OPS: &str = include_str!("../std/ops.spec");
+const STD_UI: &str = include_str!("../std/ui.spec");
 
-pub const STD_MODULES: &[&str] = &["resilience", "sync", "flow", "net", "ops"];
+pub const STD_MODULES: &[&str] = &["resilience", "sync", "flow", "net", "ops", "ui"];
 
 #[derive(Debug, Clone)]
 pub struct LoadedPackage {
@@ -30,6 +31,7 @@ pub fn std_module_source(name: &str) -> Option<&'static str> {
         "flow" => Some(STD_FLOW),
         "net" => Some(STD_NET),
         "ops" => Some(STD_OPS),
+        "ui" => Some(STD_UI),
         _ => None,
     }
 }
@@ -39,7 +41,13 @@ pub fn load_from_source(src: &str, base_dir: Option<&Path>) -> Result<LoadedPack
     let mut modules = BTreeMap::new();
     let mut module_sources = BTreeMap::new();
     let mut visiting = HashSet::new();
-    load_imports(&root, base_dir, &mut modules, &mut module_sources, &mut visiting)?;
+    load_imports(
+        &root,
+        base_dir,
+        &mut modules,
+        &mut module_sources,
+        &mut visiting,
+    )?;
     Ok(LoadedPackage {
         root,
         root_source: src.to_string(),
@@ -61,10 +69,10 @@ pub fn canonical_module_key(path: &[String]) -> String {
 pub fn rust_mod_ident(module_key: &str) -> String {
     // e.g. "std::resilience" -> "std_resilience", "self::order" -> "mod_order"
     let cleaned = module_key.replace("::", "_");
-    if cleaned.starts_with("self_") {
-        format!("mod_{}", &cleaned["self_".len()..])
-    } else if cleaned.starts_with("super_") {
-        format!("mod_{}", &cleaned["super_".len()..])
+    if let Some(rest) = cleaned.strip_prefix("self_") {
+        format!("mod_{}", rest)
+    } else if let Some(rest) = cleaned.strip_prefix("super_") {
+        format!("mod_{}", rest)
     } else {
         cleaned
     }
@@ -91,8 +99,15 @@ fn load_imports(
         }
 
         let (dep_src, dep_dir) = resolve_module_source(u, base_dir)?;
-        let dep_spec = parser::parse(&dep_src).map_err(|e| vec![format!("in module '{}': {}", key, e)])?;
-        load_imports(&dep_spec, dep_dir.as_deref(), modules, module_sources, visiting)?;
+        let dep_spec =
+            parser::parse(&dep_src).map_err(|e| vec![format!("in module '{}': {}", key, e)])?;
+        load_imports(
+            &dep_spec,
+            dep_dir.as_deref(),
+            modules,
+            module_sources,
+            visiting,
+        )?;
         visiting.remove(&key);
         module_sources.insert(key.clone(), dep_src);
         modules.insert(key, dep_spec);

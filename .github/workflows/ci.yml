@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    name: Format & Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --all-targets -- -D warnings
+
+  test:
+    name: Test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Run cargo test suite
+        run: cargo test
+      - name: Check all specs and self-hosting compiler spec
+        run: cargo run -- check examples/ docs/compiler.spec
+      - name: Model-check verified example systems
+        run: >
+          cargo run -- verify
+          examples/coordinated_intersection.spec
+          examples/safety_interlock.spec
+          examples/z80_cpu.spec
+          examples/perp_terminal_ux.spec
+          examples/mcp_server/
+          examples/perp_trader/
+      - name: Test Python 3.11+ codegen targets
+        shell: bash
+        run: >
+          cargo run -- test --target python
+          examples/webhook_retrying.spec
+          examples/ibkr_order_entry/order_entry.spec
+          examples/mcp_server/
+          examples/perp_trader/
+      - name: Verify runnable example projects
+        shell: bash
+        run: |
+          cargo run -- build --check examples/projects/rust-vending-machine/app.spec -o examples/projects/rust-vending-machine/src/gen_spec.rs
+          cargo test --manifest-path examples/projects/rust-vending-machine/Cargo.toml
+          cargo run -- build --target python --check examples/projects/python-webhook-worker/webhook.spec -o examples/projects/python-webhook-worker/gen_spec.py
+          python3 -m unittest discover -s examples/projects/python-webhook-worker -p "test_*.py" -v
+
+  book:
+    name: Build Book
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install mdBook
+        uses: peaceiris/actions-mdbook@v2
+        with:
+          mdbook-version: "0.5.4"
+      - name: Build The spec-lang Book
+        run: mdbook build docs/book
+
+  package:
+    name: Verify crates.io package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo package --locked

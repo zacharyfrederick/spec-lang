@@ -1,0 +1,2 @@
+# Highlight .spec files on GitHub with Rust-like syntax until Linguist ships native spec-lang support
+*.spec linguist-language=Rust

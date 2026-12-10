@@ -31,8 +31,35 @@ invariant Escrow {
 ```
 
 Notice the punctuation rule:
-- `State { ... }` and `From -> To { ... }` blocks have **no** trailing semicolon after `}` (each expression inside ends with `;`).
-- `specc check` verifies that `Open -> Open` actually exists in `enum Escrow`.
+- `State { ... }` and `From -> To [on Event] { ... }` blocks have **no** trailing semicolon after `}` (each expression inside ends with `;`).
+- `specc check` verifies that `Open -> Open` (and the named `Event`, when `on Event` is given) actually exists in `enum Escrow`.
+
+### Event-Scoped Transition Invariants (`From -> To on Event`)
+
+When two different events connect the same pair of states with different postconditions, add `on <Event>` to scope the invariant to a single trigger:
+
+```rust
+enum ListNav {
+    Loading { request_id: u64, history_depth: u32 }
+        -> Idle on AcceptList
+        -> Idle on CancelLoad,
+
+    Idle { history_depth: u32 }
+        -> Loading on BeginLoad,
+}
+
+invariant ListNav {
+    Loading -> Idle on AcceptList {
+        next.history_depth == prev.history_depth + 1;
+    }
+
+    Loading -> Idle on CancelLoad {
+        next.history_depth == prev.history_depth;
+    }
+}
+```
+
+An unscoped `From -> To { ... }` clause continues to run on every event along that edge; an event-scoped `From -> To on Event { ... }` clause runs only on that specific event.
 
 ---
 

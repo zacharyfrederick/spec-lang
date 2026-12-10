@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Read The spec-lang Book
+    url: https://zacharyfrederick.github.io/spec-lang/
+    about: Tutorials, language reference, std:: library, and formal foundations
+  - name: Questions & Design Discussions
+    url: https://github.com/zacharyfrederick/spec-lang/discussions
+    about: Ask questions or discuss specs and architecture patterns

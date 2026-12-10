@@ -1,6 +1,6 @@
 # Chapter 7: Capstone — Holes, `async effect`, and a Real Multi-File System
 
-To see every feature working together at real-world scale, let's walk through [`examples/ibkr_order_entry/`](../../../examples/ibkr_order_entry/)—a 3-file live stock-trading order entry engine compressed into ~200 lines of spec.
+To see every feature working together at real-world scale, let's walk through [`examples/ibkr_order_entry/`](https://github.com/zacharyfrederick/spec-lang/tree/main/examples/ibkr_order_entry)—a 3-file live stock-trading order entry engine compressed into ~200 lines of spec.
 
 > **Domain Glossary (for non-traders):**
 > - **IBKR / TWS:** Interactive Brokers' desktop trading gateway. Error codes `1100`, `1101`, and `1102` signal upstream broker link loss, market-data reset, and link restoration.
@@ -212,6 +212,21 @@ With `--serde` enabled (Rust target only):
 - `type` structs, `enum` state machines, `<Enum>Event` tags, and `system` structs derive `serde::Serialize, serde::Deserialize` (across both the root module and imported submodules).
 - `TransitionError`, `StateMeta`, `TransitionMeta`, `MachineMeta`, and `TransitionRecord` derive `serde::Serialize` only (preserving `'static` string slices cleanly).
 - `specc build --check` continues to verify both `spec-hash` and `body-hash` on `--serde` output.
+
+### Opt-In Fine-Grained Leptos 0.7 Reactive Stores (`--reactive leptos`)
+
+For Leptos 0.7+ WASM frontends, wrapping an entire `system` in a single coarse `RwSignal<MySystem>` would re-render every pane whenever any field ticks (for example, re-rendering an order ticket on every candle update). Pass `--reactive leptos` (optionally combined with `--serde` and `--reactive-cfg <feature>` to gate generated stores behind `#[cfg(feature = "...")]` for shared backend/WASM spec crates):
+
+```bash
+specc build examples/perp_trader/terminal.spec --serde --reactive leptos --reactive-cfg leptos -o src/gen_terminal.rs --holes src/holes.rs
+```
+
+For each `system Foo`, `specc` emits `pub struct FooStore` (`#[derive(Debug, Clone, Copy, PartialEq, Eq)]`) with `#[track_caller]` on every method:
+- **Read-only encapsulation:** Every field is split once at construction via `leptos::prelude::signal(...)` into `pub <field>: ReadSignal<T>` paired with a private `WriteSignal<T>`, so views read with full fine-grained reactivity (`.read()`, `.with()`, `.get()`) while direct `.set()` calls that would bypass invariants are a compile error.
+- **Shared-signal composition & context:** `FooStore::new(...)`, `FooStore::from_system(sys)`, and `FooStore::from_signals(...)` (for sharing canonical `(ReadSignal, WriteSignal)` pairs across sibling stores without split-brain), plus `provide_context()`, `use_context()`, `expect_context()`, and `dispose()`.
+- **Zero-clone `atomic` & `*_audited` transitions:** `<atomic>(self, ...)` and `<atomic>_audited(self, ...) -> Result<Vec<TransitionRecord>, TransitionError>` check `require` guards via `.read_untracked()` (0 clones), clone only stepped fields, check only system invariants touching those fields, and commit only changed stepped fields sequentially (Leptos 0.7 auto-coalesces microtask updates).
+- **Short-circuiting, `when`-aware affordances:** Every `atomic` emits zero-clone `can_<atomic>(self) -> bool` (checking cheap step + enum `when` guards before high-frequency `require`s), `can_<atomic>_untracked(self) -> bool` (for `on:keydown`/WS callbacks without debug warnings), `can_<atomic>_memo(self) -> Memo<bool>`, and `can_<atomic>_blockers(self) -> Vec<&'static str>` for disabled-button tooltips/CTAs.
+- **Safe data updates & inspector support:** Plain/collection fields get targeted `set_<field>` / `update_<field>` mutators plus `update_checked(|data: &mut FooData| ...)` (never exposing `&mut` access to FSM enum fields), alongside zero-clone `check_invariants()`, minimal-subscription `invariants_ok()`, `fsm_states()`, and `Rc<T>` / `Arc<T>` blanket impls on `PureHoles`, `EffectHoles`, and `AsyncHoles` for `spawn_local`. When a spec contains `async effect` holes, `--holes` scaffolds `PureHoles` + `EffectHoles` + `AsyncHoles` automatically.
 
 ### Machine-Readable Spec Introspection (`specc inspect --json`)
 

@@ -203,9 +203,28 @@ impl Parser {
         let (name, _) = self.expect_ident()?;
         if self.peek().kind == TokenKind::Eq {
             self.bump();
-            let target = self.parse_type_expr()?;
-            self.expect_kind(TokenKind::Semi)?;
-            Ok(Item::TypeAlias(TypeAliasDef { name, target, span }))
+            if matches!(self.peek().kind, TokenKind::Ident(_))
+                && self.peek_n(1).kind == TokenKind::Pipe
+            {
+                let mut variants = Vec::new();
+                let (first, _) = self.expect_ident()?;
+                variants.push(first);
+                while self.peek().kind == TokenKind::Pipe {
+                    self.bump();
+                    let (v, _) = self.expect_ident()?;
+                    variants.push(v);
+                }
+                self.expect_kind(TokenKind::Semi)?;
+                Ok(Item::TypeUnion(TypeUnionDef {
+                    name,
+                    variants,
+                    span,
+                }))
+            } else {
+                let target = self.parse_type_expr()?;
+                self.expect_kind(TokenKind::Semi)?;
+                Ok(Item::TypeAlias(TypeAliasDef { name, target, span }))
+            }
         } else {
             let fields = self.parse_fields_braced()?;
             Ok(Item::Type(TypeDef { name, fields, span }))
@@ -463,10 +482,18 @@ impl Parser {
                 let (from, _) = self.expect_ident()?;
                 self.expect_kind(TokenKind::Arrow)?;
                 let (to, _) = self.expect_ident()?;
+                let event = if self.is_ident("on") {
+                    self.bump();
+                    let (ev, _) = self.expect_ident()?;
+                    Some(ev)
+                } else {
+                    None
+                };
                 let exprs = self.parse_expr_block()?;
                 clauses.push(InvariantClause::Transition {
                     from,
                     to,
+                    event,
                     exprs,
                     span: cspan,
                 });
