@@ -1,9 +1,12 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt::Write;
 
 use crate::ast::*;
-use crate::hash::{compute_spec_hash, stamp_generated};
-use crate::loader::{LoadedPackage, canonical_module_key, rust_mod_ident};
+use crate::hash::{compute_spec_hash_with_options, compute_std_spec_hash, stamp_generated};
+use crate::loader::{
+    LoadedPackage, STD_MODULES, canonical_module_key, rust_mod_ident, std_module_source,
+};
+use crate::parser;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReactiveTarget {
@@ -17,44 +20,423 @@ pub struct CodegenOptions {
     pub serde: bool,
     pub reactive: ReactiveTarget,
     pub reactive_cfg: Option<String>,
+    pub external_std: Option<String>,
+    pub external_mods: BTreeMap<String, String>,
+    pub only_types: bool,
+    pub only_systems: BTreeSet<String>,
 }
 
-fn emit_reactive_cfg_attr(out: &mut String, indent: &str, opts: &CodegenOptions) {
-    if let Some(feat) = &opts.reactive_cfg {
-        writeln!(out, "{indent}#[cfg(feature = \"{feat}\")]").unwrap();
+/// Validates scoped codegen options (`--only-types`, `--only-system`) against the loaded package.
+pub fn validate_codegen_options(pkg: &LoadedPackage, opts: &CodegenOptions) -> Result<(), String> {
+    if opts.only_types && !opts.only_systems.is_empty() {
+        return Err("'--only-types' cannot be combined with '--only-system'".to_string());
+    }
+    if opts.only_types && opts.reactive != ReactiveTarget::None {
+        return Err("'--only-types' cannot be combined with '--reactive'".to_string());
+    }
+    if !opts.only_systems.is_empty() {
+        let available: Vec<&str> = pkg
+            .root
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::System(s) => Some(s.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        for req in &opts.only_systems {
+            if !available.iter().any(|name| name == req) {
+                if available.is_empty() {
+                    return Err(format!(
+                        "unknown system '{}' in root spec (root spec defines no systems)",
+                        req
+                    ));
+                }
+                return Err(format!(
+                    "unknown system '{}' in root spec (available systems: {})",
+                    req,
+                    available.join(", ")
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_valid_rust_ident(seg: &str) -> bool {
+    let mut chars = seg.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == '_') {
+        return false;
+    }
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// Validates a Rust module path (e.g. `crate::std_modules`, `::my_crate::std_modules`).
+pub fn validate_rust_module_path(path: &str) -> Result<String, String> {
+    if path.is_empty() {
+        return Err("Rust module path must not be empty".to_string());
+    }
+    let rest = path.strip_prefix("::").unwrap_or(path);
+    if rest.is_empty() {
+        return Err(format!("invalid Rust module path '{}'", path));
+    }
+    for seg in rest.split("::") {
+        if !is_valid_rust_ident(seg) {
+            return Err(format!(
+                "invalid Rust module path '{}' (invalid segment '{}')",
+                path, seg
+            ));
+        }
+    }
+    Ok(path.to_string())
+}
+
+fn strip_local_prefix(mut mod_key: &str) -> &str {
+    loop {
+        if let Some(rest) = mod_key.strip_prefix("self::") {
+            mod_key = rest;
+        } else if let Some(rest) = mod_key.strip_prefix("super::") {
+            mod_key = rest;
+        } else {
+            return mod_key;
+        }
     }
 }
 
-pub fn generate_rust_package(pkg: &LoadedPackage) -> String {
-    generate_rust_package_with_options(pkg, CodegenOptions::default())
+/// Parses and validates a `--external-mod <spec_mod_name>=<rust_module_path>` argument.
+pub fn parse_external_mod_arg(arg: &str) -> Result<(String, String), String> {
+    let Some((raw_name, raw_path)) = arg.split_once('=') else {
+        return Err(format!(
+            "invalid '--external-mod' argument '{}' (expected '<spec_mod_name>=<rust_module_path>')",
+            arg
+        ));
+    };
+    if raw_name.is_empty() {
+        return Err(format!(
+            "invalid '--external-mod' argument '{}': spec module name must not be empty",
+            arg
+        ));
+    }
+    if raw_name.starts_with("::") {
+        return Err(format!(
+            "invalid '--external-mod' spec module name '{}'",
+            raw_name
+        ));
+    }
+    let segs: Vec<&str> = raw_name.split("::").collect();
+    if segs.is_empty() || segs.iter().any(|s| !is_valid_rust_ident(s)) {
+        return Err(format!(
+            "invalid '--external-mod' spec module name '{}'",
+            raw_name
+        ));
+    }
+    if segs[0] == "std" {
+        return Err(format!(
+            "cannot map '{}' with '--external-mod'; use '--external-std <rust_module_path>' instead",
+            raw_name
+        ));
+    }
+    if strip_local_prefix(raw_name).is_empty() || matches!(raw_name, "self" | "super") {
+        return Err(format!(
+            "invalid '--external-mod' spec module name '{}'",
+            raw_name
+        ));
+    }
+    let rust_path = validate_rust_module_path(raw_path)?;
+    Ok((raw_name.to_string(), rust_path))
 }
 
-pub fn generate_rust_package_with_options(pkg: &LoadedPackage, opts: CodegenOptions) -> String {
-    let spec_hash = compute_spec_hash(pkg);
-    let mut out = String::new();
-    writeln!(out, "#![allow(dead_code, unused_variables, clippy::all)]").unwrap();
-    writeln!(out).unwrap();
-    writeln!(out, "pub const SPEC_HASH: &str = \"{}\";", spec_hash).unwrap();
-    writeln!(out).unwrap();
+fn resolve_external_mod<'a>(
+    mod_key: &str,
+    external_mods: &'a BTreeMap<String, String>,
+) -> Option<&'a str> {
+    if mod_key.starts_with("std::") {
+        return None;
+    }
+    external_mods
+        .get(mod_key)
+        .or_else(|| external_mods.get(strip_local_prefix(mod_key)))
+        .map(|s| s.as_str())
+}
 
-    let needs_btree_map = uses_type(&pkg.root, "Map");
-    let needs_btree_set = uses_type(&pkg.root, "Set");
-    if needs_btree_map {
-        writeln!(out, "use std::collections::BTreeMap;").unwrap();
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ModuleEmission {
+    Inline,
+    ExternalStd(String),
+    ExternalLocal(String),
+}
+
+fn collect_idents_from_str(text: &str, out: &mut HashSet<String>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            out.insert(chars[start..i].iter().collect());
+        } else {
+            i += 1;
+        }
     }
-    if needs_btree_set {
-        writeln!(out, "use std::collections::BTreeSet;").unwrap();
+}
+
+fn collect_invariant_idents(inv: &InvariantDef, out: &mut HashSet<String>) {
+    for clause in &inv.clauses {
+        match clause {
+            InvariantClause::State { exprs, .. } | InvariantClause::Transition { exprs, .. } => {
+                for expr in exprs {
+                    collect_idents_from_str(expr, out);
+                }
+            }
+            InvariantClause::Global { expr, .. } => {
+                collect_idents_from_str(expr, out);
+            }
+        }
     }
-    if needs_btree_map || needs_btree_set {
-        writeln!(out).unwrap();
+}
+
+fn collect_only_types_idents(file: &SpecFile) -> HashSet<String> {
+    let mut refs = HashSet::new();
+    for item in &file.items {
+        match item {
+            Item::TypeAlias(ta) => collect_idents_from_str(&ta.target, &mut refs),
+            Item::Type(t) => {
+                for f in &t.fields {
+                    collect_idents_from_str(&f.ty, &mut refs);
+                }
+            }
+            Item::PureFn(f) => {
+                for p in &f.params {
+                    collect_idents_from_str(&p.ty, &mut refs);
+                }
+                collect_idents_from_str(&f.ret_ty, &mut refs);
+                collect_idents_from_str(&f.body, &mut refs);
+            }
+            _ => {}
+        }
+    }
+    refs
+}
+
+struct RootScope {
+    scoped: bool,
+    emit_enums: Option<HashSet<String>>,
+    /// For each root `Item::Use` index, the filtered list of imported item names to emit.
+    use_items: Vec<Vec<String>>,
+}
+
+fn compute_root_scope(pkg: &LoadedPackage, opts: &CodegenOptions) -> RootScope {
+    let scoped = opts.only_types || !opts.only_systems.is_empty();
+    if !scoped {
+        let use_items = pkg
+            .root
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Use(u) => Some(u.items.clone()),
+                _ => None,
+            })
+            .collect();
+        return RootScope {
+            scoped: false,
+            emit_enums: None,
+            use_items,
+        };
     }
 
-    let err_derive = if opts.serde {
+    let mut refs = collect_only_types_idents(&pkg.root);
+
+    let emit_enums = if opts.only_types {
+        Some(HashSet::new())
+    } else {
+        // `--only-system`: seed from Holes and selected Systems (plus their invariants & requires)
+        for item in &pkg.root.items {
+            match item {
+                Item::Hole(h) => {
+                    for p in &h.params {
+                        collect_idents_from_str(&p.ty, &mut refs);
+                    }
+                    if let Some(ret) = &h.ret_ty {
+                        collect_idents_from_str(ret, &mut refs);
+                    }
+                }
+                Item::System(s) if opts.only_systems.contains(&s.name) => {
+                    for f in &s.fields {
+                        collect_idents_from_str(&f.ty, &mut refs);
+                    }
+                    for atomic in &s.atomics {
+                        for p in &atomic.params {
+                            collect_idents_from_str(&p.ty, &mut refs);
+                        }
+                        for req in &atomic.requires {
+                            collect_idents_from_str(&req.expr, &mut refs);
+                        }
+                        for step in &atomic.steps {
+                            for arg in &step.event_args {
+                                collect_idents_from_str(arg, &mut refs);
+                            }
+                        }
+                    }
+                }
+                Item::Invariant(inv) if opts.only_systems.contains(&inv.target) => {
+                    collect_invariant_idents(inv, &mut refs);
+                }
+                _ => {}
+            }
+        }
+
+        // Fixed-point expansion over root enums transitively referenced by selected systems,
+        // root types, type aliases, pure fns, and holes.
+        let mut needed_enums: HashSet<String> = HashSet::new();
+        loop {
+            let mut added = false;
+            for item in &pkg.root.items {
+                if let Item::Enum(e) = item
+                    && !needed_enums.contains(&e.name)
+                {
+                    let event_name = format!("{}Event", e.name);
+                    if refs.contains(&e.name) || refs.contains(&event_name) {
+                        needed_enums.insert(e.name.clone());
+                        added = true;
+                        for v in &e.variants {
+                            for f in &v.fields {
+                                collect_idents_from_str(&f.ty, &mut refs);
+                            }
+                            for t in &v.transitions {
+                                for p in &t.event_params {
+                                    collect_idents_from_str(&p.ty, &mut refs);
+                                }
+                                for u in &t.field_updates {
+                                    collect_idents_from_str(&u.expr, &mut refs);
+                                }
+                                if let Some(g) = &t.guard {
+                                    collect_idents_from_str(g, &mut refs);
+                                }
+                            }
+                        }
+                        for inv_item in &pkg.root.items {
+                            if let Item::Invariant(inv) = inv_item
+                                && inv.target == e.name
+                            {
+                                collect_invariant_idents(inv, &mut refs);
+                            }
+                        }
+                    }
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+        Some(needed_enums)
+    };
+
+    // Filter root `use` imports to only items referenced by emitted items.
+    let mut use_items = Vec::new();
+    for item in &pkg.root.items {
+        if let Item::Use(u) = item {
+            let key = canonical_module_key(&u.module_path);
+            let dep = pkg.modules.get(&key);
+            let mut kept = Vec::new();
+            for name in &u.items {
+                let event_name = format!("{}Event", name);
+                let mut needed = refs.contains(name) || refs.contains(&event_name);
+                if !needed && !opts.only_types
+                    && let Some(d) = dep
+                {
+                    // Keep imported enum if any of its variants is referenced in emitted invariants/requires
+                    needed = d.items.iter().any(|it| {
+                        matches!(
+                            it,
+                            Item::Enum(e) if &e.name == name && e.variants.iter().any(|v| refs.contains(&v.name))
+                        )
+                    });
+                }
+                if needed {
+                    kept.push(name.clone());
+                }
+            }
+            use_items.push(kept);
+        }
+    }
+
+    RootScope {
+        scoped: true,
+        emit_enums,
+        use_items,
+    }
+}
+
+fn collect_reachable_modules(
+    pkg: &LoadedPackage,
+    opts: &CodegenOptions,
+    scope: &RootScope,
+) -> BTreeMap<String, ModuleEmission> {
+    let mut emitted = BTreeMap::new();
+    let mut queue = VecDeque::new();
+    let mut use_idx = 0usize;
+    for item in &pkg.root.items {
+        if let Item::Use(u) = item {
+            let kept = &scope.use_items[use_idx];
+            use_idx += 1;
+            if !scope.scoped || !kept.is_empty() {
+                queue.push_back(canonical_module_key(&u.module_path));
+            }
+        }
+    }
+
+    while let Some(mod_key) = queue.pop_front() {
+        if emitted.contains_key(&mod_key) {
+            continue;
+        }
+        if let Some(std_name) = mod_key.strip_prefix("std::")
+            && let Some(ext_std) = &opts.external_std
+        {
+            let full_path = format!("{}::std_{}", ext_std, std_name);
+            emitted.insert(mod_key, ModuleEmission::ExternalStd(full_path));
+            continue;
+        }
+        if let Some(ext_path) = resolve_external_mod(&mod_key, &opts.external_mods) {
+            let ext_path = ext_path.to_string();
+            emitted.insert(mod_key, ModuleEmission::ExternalLocal(ext_path));
+            continue;
+        }
+        if let Some(dep) = pkg.modules.get(&mod_key) {
+            let dep_refs = if opts.only_types {
+                Some(collect_only_types_idents(dep))
+            } else {
+                None
+            };
+            for item in &dep.items {
+                if let Item::Use(u) = item {
+                    let include = match &dep_refs {
+                        Some(refs) => u.items.iter().any(|name| refs.contains(name)),
+                        None => true,
+                    };
+                    if include {
+                        queue.push_back(canonical_module_key(&u.module_path));
+                    }
+                }
+            }
+        }
+        emitted.insert(mod_key, ModuleEmission::Inline);
+    }
+
+    emitted
+}
+
+fn emit_runtime_types(out: &mut String, serde: bool) {
+    let err_derive = if serde {
         "#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]"
     } else {
         "#[derive(Debug, Clone, PartialEq, Eq)]"
     };
-    let meta_derive = if opts.serde {
+    let meta_derive = if serde {
         "#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]"
     } else {
         "#[derive(Debug, Clone, Copy, PartialEq, Eq)]"
@@ -77,8 +459,161 @@ pub fn generate_rust_package_with_options(pkg: &LoadedPackage, opts: CodegenOpti
         "{meta_derive}\npub struct StateMeta {{\n    pub name: &'static str,\n    pub terminal: bool,\n}}\n\n{meta_derive}\npub struct TransitionMeta {{\n    pub from: &'static str,\n    pub event: &'static str,\n    pub to: &'static str,\n    pub guard: Option<&'static str>,\n}}\n\n{meta_derive}\npub struct MachineMeta {{\n    pub name: &'static str,\n    pub states: &'static [StateMeta],\n    pub transitions: &'static [TransitionMeta],\n}}\n\n{meta_derive}\npub struct TransitionRecord {{\n    pub machine: &'static str,\n    pub from: &'static str,\n    pub event: &'static str,\n    pub to: &'static str,\n    pub spec_hash: &'static str,\n}}\n"
     )
     .unwrap();
+}
 
-    if uses_sum_invariant(pkg) {
+fn emit_inline_submodule(
+    out: &mut String,
+    mod_ident: &str,
+    dep: &SpecFile,
+    all_modules: &BTreeMap<String, SpecFile>,
+    force_can_transition_from: bool,
+    opts: &CodegenOptions,
+) {
+    let mut sub_opts = opts.clone();
+    sub_opts.only_systems.clear();
+
+    writeln!(out, "pub mod {} {{", mod_ident).unwrap();
+    let has_enums = !sub_opts.only_types && dep.items.iter().any(|it| matches!(it, Item::Enum(_)));
+    let has_systems =
+        !sub_opts.only_types && dep.items.iter().any(|it| matches!(it, Item::System(_)));
+    if has_enums {
+        writeln!(
+            out,
+            "    use super::{{MachineMeta, SPEC_HASH, StateMeta, TransitionError, TransitionMeta, TransitionRecord}};"
+        )
+        .unwrap();
+    } else if has_systems {
+        writeln!(out, "    use super::TransitionError;").unwrap();
+        if sub_opts.reactive == ReactiveTarget::Leptos {
+            emit_reactive_cfg_attr(out, "    ", &sub_opts);
+            writeln!(out, "    use super::TransitionRecord;").unwrap();
+        }
+    }
+    if !sub_opts.only_types && file_uses_sum_invariant(dep) {
+        writeln!(out, "    use super::__spec_sum;").unwrap();
+    }
+    if uses_type_in_emitted(dep, "Map", &sub_opts, None) {
+        writeln!(out, "    use std::collections::BTreeMap;").unwrap();
+    }
+    if uses_type_in_emitted(dep, "Set", &sub_opts, None) {
+        writeln!(out, "    use std::collections::BTreeSet;").unwrap();
+    }
+    let dep_only_types_refs = if sub_opts.only_types {
+        Some(collect_only_types_idents(dep))
+    } else {
+        None
+    };
+    // Re-export transitive `use` imports inside this submodule
+    for item in &dep.items {
+        if let Item::Use(u) = item {
+            let dep_key = canonical_module_key(&u.module_path);
+            let dep_ident = rust_mod_ident(&dep_key);
+            let target_mod = all_modules.get(&dep_key);
+            let mut reexports = Vec::new();
+            let mut reactive_reexports = Vec::new();
+            for name in &u.items {
+                if let Some(refs) = &dep_only_types_refs
+                    && !refs.contains(name)
+                {
+                    continue;
+                }
+                reexports.push(name.clone());
+                if let Some(d) = target_mod
+                    && !sub_opts.only_types
+                {
+                    let is_enum = d
+                        .items
+                        .iter()
+                        .any(|it| matches!(it, Item::Enum(e) if &e.name == name));
+                    if is_enum {
+                        reexports.push(format!("{}Event", name));
+                    }
+                    if sub_opts.reactive == ReactiveTarget::Leptos {
+                        let is_system = d
+                            .items
+                            .iter()
+                            .any(|it| matches!(it, Item::System(s) if &s.name == name));
+                        if is_system {
+                            reactive_reexports.push(format!("{}Store", name));
+                        }
+                    }
+                }
+            }
+            if reexports.is_empty() {
+                continue;
+            }
+            writeln!(
+                out,
+                "    pub use super::{}::{{{}}};",
+                dep_ident,
+                reexports.join(", ")
+            )
+            .unwrap();
+            if !reactive_reexports.is_empty() {
+                emit_reactive_cfg_attr(out, "    ", &sub_opts);
+                writeln!(
+                    out,
+                    "    pub use super::{}::{{{}}};",
+                    dep_ident,
+                    reactive_reexports.join(", ")
+                )
+                .unwrap();
+            }
+        }
+    }
+    writeln!(out).unwrap();
+
+    let empty_prefixes = BTreeMap::new();
+    let mut mod_body = String::new();
+    emit_file_items(
+        &mut mod_body,
+        dep,
+        all_modules,
+        &empty_prefixes,
+        false,
+        force_can_transition_from,
+        None,
+        &sub_opts,
+    );
+    for line in mod_body.lines() {
+        if line.is_empty() {
+            writeln!(out).unwrap();
+        } else {
+            writeln!(out, "    {}", line).unwrap();
+        }
+    }
+    writeln!(out, "}}\n").unwrap();
+}
+
+
+/// Generates a single self-contained Rust file containing all embedded `std::*` modules
+/// (`std_resilience`, `std_sync`, `std_flow`, `std_net`, `std_ops`, `std_ui`) and shared
+/// runtime types (`TransitionError`, `StateMeta`, `TransitionMeta`, `MachineMeta`, `TransitionRecord`).
+pub fn generate_rust_std_modules(serde: bool) -> String {
+    let spec_hash = compute_std_spec_hash(serde);
+    let mut std_files: BTreeMap<String, SpecFile> = BTreeMap::new();
+    for name in STD_MODULES {
+        let src = std_module_source(name).expect("embedded std module must exist");
+        let parsed = parser::parse(src)
+            .unwrap_or_else(|e| panic!("embedded std::{} failed to parse: {}", name, e));
+        std_files.insert(format!("std::{}", name), parsed);
+    }
+
+    let opts = CodegenOptions {
+        serde,
+        ..Default::default()
+    };
+
+    let mut out = String::new();
+    writeln!(out, "#![allow(dead_code, unused_variables, clippy::all)]").unwrap();
+    writeln!(out).unwrap();
+    writeln!(out, "pub const SPEC_HASH: &str = \"{}\";", spec_hash).unwrap();
+    writeln!(out, "pub const STD_SERDE_ENABLED: bool = {};", serde).unwrap();
+    writeln!(out).unwrap();
+
+    emit_runtime_types(&mut out, serde);
+
+    if std_files.values().any(file_uses_sum_invariant) {
         writeln!(
             out,
             "fn __spec_sum<T: std::iter::Sum<T>>(iter: impl Iterator<Item = T>) -> T {{\n    iter.sum()\n}}\n"
@@ -86,108 +621,169 @@ pub fn generate_rust_package_with_options(pkg: &LoadedPackage, opts: CodegenOpti
         .unwrap();
     }
 
-    // Emit imported modules as inline Rust submodules
-    for (mod_key, dep) in &pkg.modules {
-        let mod_ident = rust_mod_ident(mod_key);
-        writeln!(out, "pub mod {} {{", mod_ident).unwrap();
-        let has_enums = dep.items.iter().any(|it| matches!(it, Item::Enum(_)));
-        let has_systems = dep.items.iter().any(|it| matches!(it, Item::System(_)));
-        if has_enums {
+    for name in STD_MODULES {
+        let mod_key = format!("std::{}", name);
+        let mod_ident = format!("std_{}", name);
+        let dep = &std_files[&mod_key];
+        emit_inline_submodule(&mut out, &mod_ident, dep, &std_files, true, &opts);
+    }
+
+    stamp_generated(
+        "//",
+        "@generated by specc (spec-lang v1) — do not edit manually.",
+        &spec_hash,
+        &out,
+    )
+}
+
+fn emit_reactive_cfg_attr(out: &mut String, indent: &str, opts: &CodegenOptions) {
+    if let Some(feat) = &opts.reactive_cfg {
+        writeln!(out, "{indent}#[cfg(feature = \"{feat}\")]").unwrap();
+    }
+}
+
+pub fn generate_rust_package(pkg: &LoadedPackage) -> String {
+    generate_rust_package_with_options(pkg, CodegenOptions::default())
+}
+
+pub fn generate_rust_package_with_options(pkg: &LoadedPackage, opts: CodegenOptions) -> String {
+    let spec_hash = compute_spec_hash_with_options(
+        pkg,
+        opts.external_std.as_deref(),
+        &opts.external_mods,
+        opts.only_types,
+        &opts.only_systems,
+    );
+    let scope = compute_root_scope(pkg, &opts);
+    let mut out = String::new();
+    writeln!(out, "#![allow(dead_code, unused_variables, clippy::all)]").unwrap();
+    writeln!(out).unwrap();
+    writeln!(out, "pub const SPEC_HASH: &str = \"{}\";", spec_hash).unwrap();
+    writeln!(out).unwrap();
+
+    let needs_btree_map =
+        uses_type_in_emitted(&pkg.root, "Map", &opts, scope.emit_enums.as_ref());
+    let needs_btree_set =
+        uses_type_in_emitted(&pkg.root, "Set", &opts, scope.emit_enums.as_ref());
+    if needs_btree_map {
+        writeln!(out, "use std::collections::BTreeMap;").unwrap();
+    }
+    if needs_btree_set {
+        writeln!(out, "use std::collections::BTreeSet;").unwrap();
+    }
+    if needs_btree_map || needs_btree_set {
+        writeln!(out).unwrap();
+    }
+
+    let reachable = collect_reachable_modules(pkg, &opts, &scope);
+
+    if !opts.only_types {
+        if let Some(ext_std) = &opts.external_std {
             writeln!(
                 out,
-                "    use super::{{MachineMeta, SPEC_HASH, StateMeta, TransitionError, TransitionMeta, TransitionRecord}};"
+                "pub use {}::{{MachineMeta, StateMeta, TransitionError, TransitionMeta, TransitionRecord}};\n",
+                ext_std
             )
             .unwrap();
-        } else if has_systems {
-            writeln!(out, "    use super::TransitionError;").unwrap();
-            if opts.reactive == ReactiveTarget::Leptos {
-                emit_reactive_cfg_attr(&mut out, "    ", &opts);
-                writeln!(out, "    use super::TransitionRecord;").unwrap();
-            }
-        }
-        if file_uses_sum_invariant(dep) {
-            writeln!(out, "    use super::__spec_sum;").unwrap();
-        }
-        if uses_type(dep, "Map") {
-            writeln!(out, "    use std::collections::BTreeMap;").unwrap();
-        }
-        if uses_type(dep, "Set") {
-            writeln!(out, "    use std::collections::BTreeSet;").unwrap();
-        }
-        // Re-export transitive `use` imports inside this submodule
-        for item in &dep.items {
-            if let Item::Use(u) = item {
-                let dep_key = canonical_module_key(&u.module_path);
-                let dep_ident = rust_mod_ident(&dep_key);
-                let target_mod = pkg.modules.get(&dep_key);
-                let mut reexports = Vec::new();
-                let mut reactive_reexports = Vec::new();
-                for name in &u.items {
-                    reexports.push(name.clone());
-                    if let Some(d) = target_mod {
-                        let is_enum = d
-                            .items
-                            .iter()
-                            .any(|it| matches!(it, Item::Enum(e) if &e.name == name));
-                        if is_enum {
-                            reexports.push(format!("{}Event", name));
-                        }
-                        if opts.reactive == ReactiveTarget::Leptos {
-                            let is_system = d
-                                .items
-                                .iter()
-                                .any(|it| matches!(it, Item::System(s) if &s.name == name));
-                            if is_system {
-                                reactive_reexports.push(format!("{}Store", name));
-                            }
-                        }
-                    }
-                }
+            if opts.serde {
                 writeln!(
                     out,
-                    "    pub use super::{}::{{{}}};",
-                    dep_ident,
-                    reexports.join(", ")
+                    "const _: () = assert!(\n    {}::STD_SERDE_ENABLED,\n    \"generated spec uses `--serde`, so external std module must also be generated with `specc std emit --serde`\"\n);\n",
+                    ext_std
                 )
                 .unwrap();
-                if !reactive_reexports.is_empty() {
-                    emit_reactive_cfg_attr(&mut out, "    ", &opts);
-                    writeln!(
-                        out,
-                        "    pub use super::{}::{{{}}};",
-                        dep_ident,
-                        reactive_reexports.join(", ")
-                    )
-                    .unwrap();
+            }
+        } else {
+            emit_runtime_types(&mut out, opts.serde);
+        }
+    } else if opts.serde
+        && let Some(ext_std) = &opts.external_std
+        && reachable
+            .values()
+            .any(|em| matches!(em, ModuleEmission::ExternalStd(_)))
+    {
+        writeln!(
+            out,
+            "const _: () = assert!(\n    {}::STD_SERDE_ENABLED,\n    \"generated spec uses `--serde`, so external std module must also be generated with `specc std emit --serde`\"\n);\n",
+            ext_std
+        )
+        .unwrap();
+    }
+
+    let needs_sum = !opts.only_types
+        && (file_uses_sum_in_emitted(&pkg.root, &opts, scope.emit_enums.as_ref())
+            || reachable.iter().any(|(mod_key, kind)| {
+                *kind == ModuleEmission::Inline
+                    && pkg
+                        .modules
+                        .get(mod_key)
+                        .is_some_and(file_uses_sum_invariant)
+            }));
+    if needs_sum {
+        writeln!(
+            out,
+            "fn __spec_sum<T: std::iter::Sum<T>>(iter: impl Iterator<Item = T>) -> T {{\n    iter.sum()\n}}\n"
+        )
+        .unwrap();
+    }
+
+    // Emit external module re-exports (once per unique module identifier)
+    let mut emitted_external_idents: BTreeSet<String> = BTreeSet::new();
+    let mut had_external = false;
+    for (mod_key, emission) in &reachable {
+        let mod_ident = rust_mod_ident(mod_key);
+        match emission {
+            ModuleEmission::ExternalStd(full_path) => {
+                if emitted_external_idents.insert(mod_ident) {
+                    writeln!(out, "pub use {};", full_path).unwrap();
+                    had_external = true;
                 }
             }
-        }
-        writeln!(out).unwrap();
-
-        let mut mod_body = String::new();
-        emit_file_items(&mut mod_body, dep, &pkg.modules, false, &opts);
-        for line in mod_body.lines() {
-            if line.is_empty() {
-                writeln!(out).unwrap();
-            } else {
-                writeln!(out, "    {}", line).unwrap();
+            ModuleEmission::ExternalLocal(rust_path) => {
+                if emitted_external_idents.insert(mod_ident.clone()) {
+                    writeln!(out, "pub use {} as {};", rust_path, mod_ident).unwrap();
+                    had_external = true;
+                }
             }
+            ModuleEmission::Inline => {}
         }
-        writeln!(out, "}}\n").unwrap();
+    }
+    if had_external {
+        writeln!(out).unwrap();
+    }
+
+    // Emit non-externalized imported modules as inline Rust submodules
+    for (mod_key, emission) in &reachable {
+        if *emission != ModuleEmission::Inline {
+            continue;
+        }
+        let Some(dep) = pkg.modules.get(mod_key) else {
+            continue;
+        };
+        let mod_ident = rust_mod_ident(mod_key);
+        emit_inline_submodule(&mut out, &mod_ident, dep, &pkg.modules, false, &opts);
     }
 
     // Re-export root `use` imports (automatically including `<Enum>Event` for imported enums)
     let mut had_reexport = false;
+    let mut use_idx = 0usize;
     for item in &pkg.root.items {
         if let Item::Use(u) = item {
+            let kept_items = &scope.use_items[use_idx];
+            use_idx += 1;
+            if scope.scoped && kept_items.is_empty() {
+                continue;
+            }
             let key = canonical_module_key(&u.module_path);
             let mod_ident = rust_mod_ident(&key);
             let dep = pkg.modules.get(&key);
             let mut reexports = Vec::new();
             let mut reactive_reexports = Vec::new();
-            for name in &u.items {
+            for name in kept_items {
                 reexports.push(name.clone());
-                if let Some(d) = dep {
+                if let Some(d) = dep
+                    && !opts.only_types
+                {
                     let is_enum = d
                         .items
                         .iter()
@@ -224,7 +820,51 @@ pub fn generate_rust_package_with_options(pkg: &LoadedPackage, opts: CodegenOpti
         writeln!(out).unwrap();
     }
 
-    emit_file_items(&mut out, &pkg.root, &pkg.modules, true, &opts);
+    // Build module prefix map for transitive `is Variant` enum resolution at root
+    let mut root_prefixes: BTreeMap<String, String> = BTreeMap::new();
+    for mod_key in pkg.modules.keys() {
+        if reachable.contains_key(mod_key) {
+            root_prefixes.insert(mod_key.clone(), rust_mod_ident(mod_key));
+        } else if let Some(std_name) = mod_key.strip_prefix("std::")
+            && let Some(ext_std) = &opts.external_std
+        {
+            root_prefixes.insert(mod_key.clone(), format!("{}::std_{}", ext_std, std_name));
+        } else if let Some(ext_path) = resolve_external_mod(mod_key, &opts.external_mods) {
+            root_prefixes.insert(mod_key.clone(), ext_path.to_string());
+        } else {
+            // Check if a directly-emitted externalized local module imports `mod_key`
+            let mut found = None;
+            for (ext_key, emission) in &reachable {
+                if matches!(emission, ModuleEmission::ExternalLocal(_))
+                    && let Some(ext_dep) = pkg.modules.get(ext_key)
+                    && ext_dep.items.iter().any(|it| {
+                        matches!(it, Item::Use(u) if canonical_module_key(&u.module_path) == *mod_key)
+                    })
+                {
+                    found = Some(format!(
+                        "{}::{}",
+                        rust_mod_ident(ext_key),
+                        rust_mod_ident(mod_key)
+                    ));
+                    break;
+                }
+            }
+            if let Some(p) = found {
+                root_prefixes.insert(mod_key.clone(), p);
+            }
+        }
+    }
+
+    emit_file_items(
+        &mut out,
+        &pkg.root,
+        &pkg.modules,
+        &root_prefixes,
+        true,
+        false,
+        Some(&scope),
+        &opts,
+    );
     stamp_generated(
         "//",
         "@generated by specc (spec-lang v1) — do not edit manually.",
@@ -377,11 +1017,15 @@ pub fn generate_holes_scaffold(pkg: &LoadedPackage, gen_mod: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn emit_file_items(
     out: &mut String,
     file: &SpecFile,
     modules: &BTreeMap<String, SpecFile>,
+    module_prefixes: &BTreeMap<String, String>,
     emit_tests: bool,
+    force_can_transition_from: bool,
+    root_scope: Option<&RootScope>,
     opts: &CodegenOptions,
 ) {
     let mut invariants_by_target: HashMap<&str, Vec<&InvariantClause>> = HashMap::new();
@@ -390,11 +1034,17 @@ fn emit_file_items(
     let mut type_unions: HashMap<&str, &TypeUnionDef> = HashMap::new();
 
     // Include imported enums, type aliases, and type unions in scope for `system` constructors and invariants
+    let mut use_idx = 0usize;
     for item in &file.items {
         if let Item::Use(u) = item {
+            let active_items: &[String] = match root_scope {
+                Some(scope) if scope.scoped => &scope.use_items[use_idx],
+                _ => &u.items,
+            };
+            use_idx += 1;
             let key = canonical_module_key(&u.module_path);
             if let Some(dep) = modules.get(&key) {
-                for name in &u.items {
+                for name in active_items {
                     for dep_item in &dep.items {
                         match dep_item {
                             Item::Enum(e) if &e.name == name => {
@@ -414,6 +1064,8 @@ fn emit_file_items(
         }
     }
 
+    let emit_enum_filter = root_scope.and_then(|s| s.emit_enums.as_ref());
+
     for item in &file.items {
         match item {
             Item::Invariant(inv) => {
@@ -422,7 +1074,10 @@ fn emit_file_items(
                     entry.push(clause);
                 }
             }
-            Item::Enum(e) => {
+            Item::Enum(e)
+                if !opts.only_types
+                    && emit_enum_filter.is_none_or(|allowed| allowed.contains(&e.name)) =>
+            {
                 enum_map.insert(e.name.as_str(), e);
             }
             Item::TypeAlias(ta) => {
@@ -494,14 +1149,18 @@ fn emit_file_items(
 
     // 2. Emit `enum` state machines
     let mut local_enums = Vec::new();
-    for item in &file.items {
-        if let Item::Enum(e) = item {
-            local_enums.push(e);
-            let clauses = invariants_by_target
-                .get(e.name.as_str())
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            emit_enum(out, e, clauses, opts);
+    if !opts.only_types {
+        for item in &file.items {
+            if let Item::Enum(e) = item
+                && emit_enum_filter.is_none_or(|allowed| allowed.contains(&e.name))
+            {
+                local_enums.push(e);
+                let clauses = invariants_by_target
+                    .get(e.name.as_str())
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                emit_enum(out, e, clauses, force_can_transition_from, opts);
+            }
         }
     }
 
@@ -509,55 +1168,66 @@ fn emit_file_items(
     let mut all_enums: HashMap<&str, (&EnumDef, Option<String>)> =
         enum_map.iter().map(|(&k, &v)| (k, (v, None))).collect();
     for (mod_key, dep) in modules {
-        let mod_ident = rust_mod_ident(mod_key);
+        let prefix = module_prefixes
+            .get(mod_key)
+            .cloned()
+            .unwrap_or_else(|| rust_mod_ident(mod_key));
         for dep_item in &dep.items {
             if let Item::Enum(e) = dep_item {
                 all_enums
                     .entry(e.name.as_str())
-                    .or_insert((e, Some(mod_ident.clone())));
+                    .or_insert((e, Some(prefix.clone())));
             }
         }
     }
 
     // 3. Emit `system` structs + constructors + invariant checks
     let mut system_count = 0;
-    for item in &file.items {
-        if let Item::System(s) = item {
-            system_count += 1;
-            let clauses = invariants_by_target
-                .get(s.name.as_str())
-                .map(|v| v.as_slice())
-                .unwrap_or(&[]);
-            emit_system(
-                out,
-                s,
-                clauses,
-                &enum_map,
-                &all_enums,
-                &type_map,
-                &type_aliases,
-                &type_unions,
-                opts,
-            );
+    if !opts.only_types {
+        for item in &file.items {
+            if let Item::System(s) = item
+                && (opts.only_systems.is_empty() || opts.only_systems.contains(&s.name))
+            {
+                system_count += 1;
+                let clauses = invariants_by_target
+                    .get(s.name.as_str())
+                    .map(|v| v.as_slice())
+                    .unwrap_or(&[]);
+                emit_system(
+                    out,
+                    s,
+                    clauses,
+                    &enum_map,
+                    &all_enums,
+                    &type_map,
+                    &type_aliases,
+                    &type_unions,
+                    opts,
+                );
+            }
         }
     }
 
     // 4. Emit `Holes` trait for `fn ... implement;` and `effect ... implement;`
-    let holes: Vec<&HoleDef> = file
-        .items
-        .iter()
-        .filter_map(|it| match it {
-            Item::Hole(h) => Some(h),
-            _ => None,
-        })
-        .collect();
-    if !holes.is_empty() {
-        emit_holes_trait(out, &holes, opts);
+    if !opts.only_types {
+        let holes: Vec<&HoleDef> = file
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Hole(h) => Some(h),
+                _ => None,
+            })
+            .collect();
+        if !holes.is_empty() {
+            emit_holes_trait(out, &holes, opts);
+        }
     }
 
     // 5. Emit generated smoke test
     if emit_tests {
-        let machine_count = if !local_enums.is_empty() {
+        let machine_count = if opts.only_types {
+            0
+        } else if !local_enums.is_empty() {
             local_enums.len()
         } else {
             enum_map.len().max(system_count)
@@ -567,7 +1237,7 @@ fn emit_file_items(
         } else {
             local_type_aliases + local_type_unions + local_types + local_pure_fns
         };
-        emit_generated_tests(out, item_count);
+        emit_generated_tests(out, item_count, opts.only_types);
     }
 }
 
@@ -589,6 +1259,7 @@ fn emit_pure_fn(out: &mut String, f: &PureFnDef) {
     writeln!(out, "}}\n").unwrap();
 }
 
+
 fn emit_type(out: &mut String, t: &TypeDef, opts: &CodegenOptions) {
     if opts.serde {
         writeln!(
@@ -605,6 +1276,7 @@ fn emit_type(out: &mut String, t: &TypeDef, opts: &CodegenOptions) {
     }
     writeln!(out, "}}\n").unwrap();
 }
+
 
 fn emit_machine_meta_literal(out: &mut String, e: &EnumDef, indent: &str) {
     writeln!(out, "MachineMeta {{").unwrap();
@@ -646,6 +1318,7 @@ fn emit_enum(
     out: &mut String,
     e: &EnumDef,
     invariants: &[&InvariantClause],
+    force_can_transition_from: bool,
     opts: &CodegenOptions,
 ) {
     let generics = if e.type_params.is_empty() {
@@ -780,12 +1453,21 @@ fn emit_enum(
     let mut grouped: BTreeMap<(String, String, String), Vec<Option<String>>> = BTreeMap::new();
     for v in &e.variants {
         for t in &v.transitions {
+            let effective_guard = t.guard.as_ref().and_then(|g| {
+                if guard_uses_event_param(g, &t.event_params) {
+                    None
+                } else {
+                    Some(g.clone())
+                }
+            });
             grouped
                 .entry((v.name.clone(), t.event.clone(), t.target.clone()))
                 .or_default()
-                .push(t.guard.clone());
+                .push(effective_guard);
         }
     }
+
+    let fallback_reachable = grouped.len() < e.variants.len() * events.len() * e.variants.len();
 
     writeln!(
         out,
@@ -793,8 +1475,10 @@ fn emit_enum(
         event_enum
     )
     .unwrap();
-    writeln!(out, "        let from_name = self.state_name();").unwrap();
-    writeln!(out, "        let to_name = next.state_name();").unwrap();
+    if fallback_reachable {
+        writeln!(out, "        let from_name = self.state_name();").unwrap();
+        writeln!(out, "        let to_name = next.state_name();").unwrap();
+    }
     writeln!(out, "        match (&self, event, &next) {{").unwrap();
 
     for ((from_name, ev_name, to_name), guards) in &grouped {
@@ -873,11 +1557,13 @@ fn emit_enum(
         writeln!(out, "            }}").unwrap();
     }
 
-    writeln!(
-        out,
-        "            _ => Err(TransitionError::InvalidTransition {{\n                from: from_name,\n                event: event.name(),\n                to: to_name,\n            }}),"
-    )
-    .unwrap();
+    if fallback_reachable {
+        writeln!(
+            out,
+            "            _ => Err(TransitionError::InvalidTransition {{\n                from: from_name,\n                event: event.name(),\n                to: to_name,\n            }}),"
+        )
+        .unwrap();
+    }
     writeln!(out, "        }}").unwrap();
     writeln!(out, "    }}\n").unwrap();
 
@@ -911,9 +1597,11 @@ fn emit_enum(
     writeln!(out, "        ))").unwrap();
     writeln!(out, "    }}").unwrap();
 
-    if opts.reactive == ReactiveTarget::Leptos {
+    if force_can_transition_from || opts.reactive == ReactiveTarget::Leptos {
         writeln!(out).unwrap();
-        emit_reactive_cfg_attr(out, "    ", opts);
+        if !force_can_transition_from {
+            emit_reactive_cfg_attr(out, "    ", opts);
+        }
         writeln!(
             out,
             "    pub fn can_transition_from(&self, event: {}, to_state: &str) -> bool {{",
@@ -969,7 +1657,621 @@ fn emit_enum(
         writeln!(out, "    }}").unwrap();
     }
 
+    if e.type_params.is_empty() && enum_has_computed_transitions(e) {
+        emit_enum_computed_methods(out, e, invariants, &events);
+    }
+
     writeln!(out, "}}\n").unwrap();
+
+    if !e.type_params.is_empty() && enum_has_computed_transitions(e) {
+        let bounded: Vec<String> = e
+            .type_params
+            .iter()
+            .map(|tp| format!("{}: Clone", tp))
+            .collect();
+        writeln!(
+            out,
+            "impl<{}> {}{} {{",
+            bounded.join(", "),
+            e.name,
+            generics
+        )
+        .unwrap();
+        emit_enum_computed_methods(out, e, invariants, &events);
+        writeln!(out, "}}\n").unwrap();
+    }
+}
+
+fn enum_has_computed_transitions(e: &EnumDef) -> bool {
+    e.variants
+        .iter()
+        .any(|v| v.transitions.iter().any(Transition::is_computed))
+}
+
+fn event_is_computed_method(e: &EnumDef, event_name: &str) -> bool {
+    if !enum_has_computed_transitions(e) {
+        return false;
+    }
+    let mut found = false;
+    for v in &e.variants {
+        for t in &v.transitions {
+            if t.event == event_name {
+                found = true;
+                let target_is_unit = e
+                    .variants
+                    .iter()
+                    .find(|tv| tv.name == t.target)
+                    .is_some_and(|tv| tv.fields.is_empty());
+                if !t.is_computed() && !target_is_unit {
+                    return false;
+                }
+            }
+        }
+    }
+    found
+}
+
+fn guard_uses_event_param(guard: &str, event_params: &[EventParam]) -> bool {
+    if event_params.is_empty() {
+        return false;
+    }
+    let param_names: HashSet<&str> = event_params.iter().map(|p| p.name.as_str()).collect();
+    let chars: Vec<char> = guard.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
+            if !prev_is_dot && !prev_is_path {
+                let ident: String = chars[start..i].iter().collect();
+                if param_names.contains(ident.as_str()) {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn count_ident_occurrences(expr: &str, param_map: &HashMap<&str, &str>, counts: &mut HashMap<String, usize>) {
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
+            let next_is_dot = i < chars.len() && chars[i] == '.';
+            let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
+            if !prev_is_dot && !prev_is_path && !next_is_dot && !next_is_path {
+                let ident: String = chars[start..i].iter().collect();
+                if let Some(&canon) = param_map.get(ident.as_str()) {
+                    *counts.entry(canon.to_string()).or_insert(0) += 1;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+}
+
+fn rewrite_computed_expr(
+    expr: &str,
+    from_fields: &[Field],
+    param_map: &HashMap<&str, &str>,
+    clone_params: &HashSet<String>,
+) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            out.push(chars[i]);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                    out.push(chars[i]);
+                    i += 1;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
+            let next_is_dot = i < chars.len() && chars[i] == '.';
+            let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
+            let next_is_call = chars[i..]
+                .iter()
+                .find(|c| !c.is_whitespace())
+                .copied()
+                == Some('(');
+
+            if !prev_is_dot && !prev_is_path && ident == "prev" && next_is_dot {
+                i += 1; // skip '.'
+                let fstart = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let fname: String = chars[fstart..i].iter().collect();
+                let field_next_is_dot = i < chars.len() && chars[i] == '.';
+                if field_next_is_dot {
+                    write!(out, "(__prev_{})", fname).unwrap();
+                } else {
+                    write!(out, "Clone::clone(__prev_{})", fname).unwrap();
+                }
+            } else if !prev_is_dot && !prev_is_path && !next_is_path && !next_is_call {
+                if let Some(&canon) = param_map.get(ident.as_str()) {
+                    if next_is_dot {
+                        out.push_str(canon);
+                    } else if clone_params.contains(canon) {
+                        write!(out, "Clone::clone(&{})", canon).unwrap();
+                    } else {
+                        out.push_str(canon);
+                    }
+                } else if from_fields.iter().any(|f| f.name == ident) {
+                    if next_is_dot {
+                        write!(out, "(__prev_{})", ident).unwrap();
+                    } else {
+                        write!(out, "Clone::clone(__prev_{})", ident).unwrap();
+                    }
+                } else {
+                    out.push_str(&ident);
+                }
+            } else {
+                out.push_str(&ident);
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn emit_enum_computed_methods(
+    out: &mut String,
+    e: &EnumDef,
+    invariants: &[&InvariantClause],
+    events: &BTreeSet<String>,
+) {
+    for ev_name in events {
+        if !event_is_computed_method(e, ev_name) {
+            continue;
+        }
+        // Gather transitions for this event grouped by source variant (preserving variant order)
+        let mut by_from: Vec<(&VariantDef, Vec<&Transition>)> = Vec::new();
+        let mut canonical_params: Option<&[EventParam]> = None;
+        let mut distinct_targets: BTreeSet<&str> = BTreeSet::new();
+
+        for v in &e.variants {
+            let matching: Vec<&Transition> = v
+                .transitions
+                .iter()
+                .filter(|t| t.event == *ev_name)
+                .collect();
+            if !matching.is_empty() {
+                if canonical_params.is_none() {
+                    canonical_params = Some(matching[0].event_params.as_slice());
+                }
+                for t in &matching {
+                    distinct_targets.insert(t.target.as_str());
+                }
+                by_from.push((v, matching));
+            }
+        }
+        let canonical_params = canonical_params.unwrap_or(&[]);
+        let fn_name = to_snake_case(ev_name);
+        let invalid_to = if distinct_targets.len() == 1 {
+            *distinct_targets.iter().next().unwrap()
+        } else {
+            "*"
+        };
+
+        writeln!(out).unwrap();
+        if canonical_params.is_empty() {
+            writeln!(
+                out,
+                "    pub fn {}(&mut self) -> Result<TransitionRecord, TransitionError> {{",
+                fn_name
+            )
+            .unwrap();
+        } else {
+            let params_str: Vec<String> = canonical_params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, map_rust_type(&p.ty)))
+                .collect();
+            writeln!(
+                out,
+                "    pub fn {}(&mut self, {}) -> Result<TransitionRecord, TransitionError> {{",
+                fn_name,
+                params_str.join(", ")
+            )
+            .unwrap();
+        }
+
+        writeln!(out, "        let __from_name = self.state_name();").unwrap();
+        writeln!(out, "        let (__next, __to_name): (Self, &'static str) = match &*self {{").unwrap();
+
+        for (from_var, trs) in &by_from {
+            let prev_pat = variant_bind_pattern(&from_var.name, &from_var.fields, "__prev_");
+            writeln!(out, "            {} => {{", prev_pat).unwrap();
+
+            if trs.len() == 1 {
+                let t = trs[0];
+                let param_map: HashMap<&str, &str> = t
+                    .event_params
+                    .iter()
+                    .zip(canonical_params.iter())
+                    .map(|(tp, cp)| (tp.name.as_str(), cp.name.as_str()))
+                    .collect();
+                if let Some(guard) = &t.guard {
+                    let all_clone: HashSet<String> =
+                        canonical_params.iter().map(|p| p.name.clone()).collect();
+                    let cond = rewrite_computed_expr(guard, &from_var.fields, &param_map, &all_clone);
+                    let escaped = escape_rust_str(guard);
+                    writeln!(
+                        out,
+                        "                if !({}) {{ return Err(TransitionError::GuardFailed(\"{}\")); }}",
+                        cond, escaped
+                    )
+                    .unwrap();
+                }
+                emit_computed_arm_body(
+                    out,
+                    "                ",
+                    e,
+                    from_var,
+                    t,
+                    &param_map,
+                    invariants,
+                );
+            } else {
+                // Separate guarded vs unguarded arms (guarded evaluated first)
+                let guarded: Vec<&Transition> =
+                    trs.iter().copied().filter(|t| t.guard.is_some()).collect();
+                let unguarded: Vec<&Transition> =
+                    trs.iter().copied().filter(|t| t.guard.is_none()).collect();
+                let all_clone: HashSet<String> =
+                    canonical_params.iter().map(|p| p.name.clone()).collect();
+
+                for (idx, t) in guarded.iter().enumerate() {
+                    let param_map: HashMap<&str, &str> = t
+                        .event_params
+                        .iter()
+                        .zip(canonical_params.iter())
+                        .map(|(tp, cp)| (tp.name.as_str(), cp.name.as_str()))
+                        .collect();
+                    let guard = t.guard.as_deref().unwrap();
+                    let cond = rewrite_computed_expr(guard, &from_var.fields, &param_map, &all_clone);
+                    let kw = if idx == 0 { "if" } else { "} else if" };
+                    writeln!(out, "                {} {} {{", kw, cond).unwrap();
+                    emit_computed_arm_body(
+                        out,
+                        "                    ",
+                        e,
+                        from_var,
+                        t,
+                        &param_map,
+                        invariants,
+                    );
+                }
+
+                if let Some(t) = unguarded.first() {
+                    let param_map: HashMap<&str, &str> = t
+                        .event_params
+                        .iter()
+                        .zip(canonical_params.iter())
+                        .map(|(tp, cp)| (tp.name.as_str(), cp.name.as_str()))
+                        .collect();
+                    writeln!(out, "                }} else {{").unwrap();
+                    emit_computed_arm_body(
+                        out,
+                        "                    ",
+                        e,
+                        from_var,
+                        t,
+                        &param_map,
+                        invariants,
+                    );
+                    writeln!(out, "                }}").unwrap();
+                } else {
+                    let raw_guards: Vec<&str> = guarded
+                        .iter()
+                        .filter_map(|t| t.guard.as_deref())
+                        .collect();
+                    let combined = escape_rust_str(&raw_guards.join(" || "));
+                    writeln!(out, "                }} else {{").unwrap();
+                    writeln!(
+                        out,
+                        "                    return Err(TransitionError::GuardFailed(\"{}\"));",
+                        combined
+                    )
+                    .unwrap();
+                    writeln!(out, "                }}").unwrap();
+                }
+            }
+
+            writeln!(out, "            }}").unwrap();
+        }
+
+        if by_from.len() < e.variants.len() {
+            writeln!(
+                out,
+                "            _ => {{\n                return Err(TransitionError::InvalidTransition {{\n                    from: __from_name,\n                    event: \"{}\",\n                    to: \"{}\",\n                }});\n            }}",
+                escape_rust_str(ev_name),
+                escape_rust_str(invalid_to)
+            )
+            .unwrap();
+        }
+
+        writeln!(out, "        }};").unwrap();
+        writeln!(out, "        *self = __next;").unwrap();
+        writeln!(out, "        Ok(TransitionRecord {{").unwrap();
+        writeln!(out, "            machine: \"{}\",", escape_rust_str(&e.name)).unwrap();
+        writeln!(out, "            from: __from_name,").unwrap();
+        writeln!(out, "            event: \"{}\",", escape_rust_str(ev_name)).unwrap();
+        writeln!(out, "            to: __to_name,").unwrap();
+        writeln!(out, "            spec_hash: SPEC_HASH,").unwrap();
+        writeln!(out, "        }})").unwrap();
+        writeln!(out, "    }}").unwrap();
+    }
+}
+
+fn emit_computed_arm_body(
+    out: &mut String,
+    indent: &str,
+    e: &EnumDef,
+    from_var: &VariantDef,
+    t: &Transition,
+    param_map: &HashMap<&str, &str>,
+    invariants: &[&InvariantClause],
+) {
+    let to_var = e.variants.iter().find(|v| v.name == t.target).unwrap();
+
+    // Count how many times each canonical event param is used across field updates in this arm
+    let mut param_counts: HashMap<String, usize> = HashMap::new();
+    for upd in &t.field_updates {
+        count_ident_occurrences(&upd.expr, param_map, &mut param_counts);
+    }
+    let clone_params: HashSet<String> = param_counts
+        .into_iter()
+        .filter_map(|(k, c)| if c > 1 { Some(k) } else { None })
+        .collect();
+
+    if to_var.fields.is_empty() {
+        writeln!(out, "{indent}let __next = Self::{};", to_var.name).unwrap();
+    } else {
+        writeln!(out, "{indent}let __next = Self::{} {{", to_var.name).unwrap();
+        for tf in &to_var.fields {
+            if let Some(upd) = t.field_updates.iter().find(|u| u.field == tf.name) {
+                let rhs = rewrite_computed_expr(&upd.expr, &from_var.fields, param_map, &clone_params);
+                writeln!(out, "{indent}    {}: {},", tf.name, rhs).unwrap();
+            } else {
+                writeln!(
+                    out,
+                    "{indent}    {}: Clone::clone(__prev_{}),",
+                    tf.name, tf.name
+                )
+                .unwrap();
+            }
+        }
+        writeln!(out, "{indent}}};").unwrap();
+    }
+
+    // Collect applicable state & transition invariants
+    let mut state_checks: Vec<(String, String)> = Vec::new();
+    for clause in invariants {
+        if let InvariantClause::State { state, exprs, .. } = clause
+            && state == &to_var.name
+        {
+            for expr in exprs {
+                let rewritten = rewrite_state_expr(expr, &to_var.fields, "__next_");
+                state_checks.push((rewritten, escape_rust_str(expr)));
+            }
+        }
+    }
+
+    let mut trans_checks: Vec<(String, String)> = Vec::new();
+    for clause in invariants {
+        if let InvariantClause::Transition {
+            from,
+            to,
+            event,
+            exprs,
+            ..
+        } = clause
+            && from == &from_var.name
+            && to == &to_var.name
+            && event.as_deref().is_none_or(|ev| ev == t.event)
+        {
+            for expr in exprs {
+                let rewritten = rewrite_transition_expr(expr);
+                trans_checks.push((rewritten, escape_rust_str(expr)));
+            }
+        }
+    }
+
+    if !state_checks.is_empty() || !trans_checks.is_empty() {
+        if to_var.fields.is_empty() {
+            for (rewritten, escaped) in state_checks.iter().chain(trans_checks.iter()) {
+                writeln!(
+                    out,
+                    "{indent}if !({}) {{ return Err(TransitionError::InvariantViolation(\"{}\")); }}",
+                    rewritten, escaped
+                )
+                .unwrap();
+            }
+        } else {
+            let next_pat = variant_bind_pattern(&to_var.name, &to_var.fields, "__next_");
+            writeln!(out, "{indent}if let {} = &__next {{", next_pat).unwrap();
+            for (rewritten, escaped) in state_checks.iter().chain(trans_checks.iter()) {
+                writeln!(
+                    out,
+                    "{indent}    if !({}) {{ return Err(TransitionError::InvariantViolation(\"{}\")); }}",
+                    rewritten, escaped
+                )
+                .unwrap();
+            }
+            writeln!(out, "{indent}}}").unwrap();
+        }
+    }
+
+    writeln!(out, "{indent}(__next, \"{}\")", escape_rust_str(&to_var.name)).unwrap();
+}
+
+fn collect_multi_use_atomic_params(atomic: &AtomicAction) -> HashSet<String> {
+    if atomic.params.is_empty() {
+        return HashSet::new();
+    }
+    let param_map: HashMap<&str, &str> = atomic
+        .params
+        .iter()
+        .map(|p| (p.name.as_str(), p.name.as_str()))
+        .collect();
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for step in &atomic.steps {
+        for arg in &step.event_args {
+            count_ident_occurrences(arg, &param_map, &mut counts);
+        }
+    }
+    counts
+        .into_iter()
+        .filter_map(|(k, c)| if c > 1 { Some(k) } else { None })
+        .collect()
+}
+
+fn rewrite_atomic_arg_expr(
+    expr: &str,
+    s: &SystemDef,
+    atomic_params: &[EventParam],
+    clone_params: &HashSet<String>,
+    is_leptos_store: bool,
+) -> String {
+    let param_names: HashSet<&str> = atomic_params.iter().map(|p| p.name.as_str()).collect();
+    let field_names: HashSet<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+    let mut out = String::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            out.push(chars[i]);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                    out.push(chars[i]);
+                    i += 1;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
+            let next_is_dot = i < chars.len() && chars[i] == '.';
+            let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
+            let next_is_call = chars[i..]
+                .iter()
+                .find(|c| !c.is_whitespace())
+                .copied()
+                == Some('(');
+
+            if !prev_is_dot && !prev_is_path && !next_is_path && !next_is_call {
+                if param_names.contains(ident.as_str()) {
+                    if next_is_dot || !clone_params.contains(&ident) {
+                        out.push_str(&ident);
+                    } else {
+                        write!(out, "Clone::clone(&{})", ident).unwrap();
+                    }
+                } else if field_names.contains(ident.as_str()) {
+                    if is_leptos_store {
+                        if next_is_dot {
+                            write!(out, "(*self.{}.read_untracked())", ident).unwrap();
+                        } else {
+                            write!(out, "(*self.{}.read_untracked()).clone()", ident).unwrap();
+                        }
+                    } else if next_is_dot {
+                        write!(out, "candidate.{}", ident).unwrap();
+                    } else {
+                        write!(out, "Clone::clone(&candidate.{})", ident).unwrap();
+                    }
+                } else {
+                    out.push_str(&ident);
+                }
+            } else {
+                out.push_str(&ident);
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out
 }
 
 fn emit_type_union(out: &mut String, tu: &TypeUnionDef, opts: &CodegenOptions) {
@@ -987,10 +2289,89 @@ fn emit_type_union(out: &mut String, tu: &TypeUnionDef, opts: &CodegenOptions) {
         .unwrap();
     }
     writeln!(out, "pub enum {} {{", tu.name).unwrap();
+    let has_wire = tu.has_wire_codec();
     for v in &tu.variants {
-        writeln!(out, "    {},", v).unwrap();
+        if has_wire && opts.serde {
+            writeln!(
+                out,
+                "    #[serde(rename = \"{}\")]",
+                escape_rust_str(&tu.resolved_wire_name(v))
+            )
+            .unwrap();
+        }
+        writeln!(out, "    {},", v.name).unwrap();
     }
     writeln!(out, "}}\n").unwrap();
+
+    if has_wire {
+        writeln!(out, "impl {} {{", tu.name).unwrap();
+        write!(out, "    pub const ALL: &'static [Self] = &[").unwrap();
+        for (idx, v) in tu.variants.iter().enumerate() {
+            if idx > 0 {
+                write!(out, ", ").unwrap();
+            }
+            write!(out, "Self::{}", v.name).unwrap();
+        }
+        writeln!(out, "];\n").unwrap();
+
+        writeln!(out, "    pub const fn as_str(&self) -> &'static str {{").unwrap();
+        writeln!(out, "        match self {{").unwrap();
+        for v in &tu.variants {
+            writeln!(
+                out,
+                "            Self::{} => \"{}\",",
+                v.name,
+                escape_rust_str(&tu.resolved_wire_name(v))
+            )
+            .unwrap();
+        }
+        writeln!(out, "        }}").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}\n").unwrap();
+
+        writeln!(out, "impl core::convert::AsRef<str> for {} {{", tu.name).unwrap();
+        writeln!(out, "    fn as_ref(&self) -> &str {{").unwrap();
+        writeln!(out, "        self.as_str()").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}\n").unwrap();
+
+        writeln!(out, "impl core::fmt::Display for {} {{", tu.name).unwrap();
+        writeln!(
+            out,
+            "    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {{"
+        )
+        .unwrap();
+        writeln!(out, "        f.write_str(self.as_str())").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}\n").unwrap();
+
+        writeln!(out, "impl core::str::FromStr for {} {{", tu.name).unwrap();
+        writeln!(out, "    type Err = String;\n").unwrap();
+        writeln!(
+            out,
+            "    fn from_str(s: &str) -> Result<Self, Self::Err> {{"
+        )
+        .unwrap();
+        writeln!(out, "        match s {{").unwrap();
+        for v in &tu.variants {
+            writeln!(
+                out,
+                "            \"{}\" => Ok(Self::{}),",
+                escape_rust_str(&tu.resolved_wire_name(v)),
+                v.name
+            )
+            .unwrap();
+        }
+        writeln!(
+            out,
+            "            other => Err(format!(\"unknown {} value: '{{}}'\", other)),",
+            escape_rust_str(&tu.name)
+        )
+        .unwrap();
+        writeln!(out, "        }}").unwrap();
+        writeln!(out, "    }}").unwrap();
+        writeln!(out, "}}\n").unwrap();
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1035,7 +2416,7 @@ fn emit_system(
                 .is_some_and(|v| v.fields.is_empty())
                 || type_unions
                     .get(base_ty)
-                    .is_some_and(|tu| tu.variants.iter().any(|v| v == init_name))
+                    .is_some_and(|tu| tu.variants.iter().any(|v| &v.name == init_name))
         });
 
         if is_unit_initial {
@@ -1088,18 +2469,24 @@ fn emit_system(
     for atomic in &s.atomics {
         let fn_name = to_snake_case(&atomic.name);
         let mut extra_params = Vec::new();
+        for p in &atomic.params {
+            extra_params.push(format!("{}: {}", p.name, map_rust_type(&p.ty)));
+        }
         for step in &atomic.steps {
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
             let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
-            let is_unit_target = enum_map
-                .get(base_ty)
+            let en_opt = enum_map.get(base_ty).copied();
+            let is_computed =
+                en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
+            let is_unit_target = en_opt
                 .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
                 .is_some_and(|v| v.fields.is_empty());
-            if !is_unit_target {
+            if !is_computed && !is_unit_target {
                 extra_params.push(format!("next_{}: {}", step.field, map_rust_type(&field.ty)));
             }
         }
+        let clone_atomic_params = collect_multi_use_atomic_params(atomic);
 
         writeln!(out).unwrap();
         if extra_params.is_empty() {
@@ -1140,15 +2527,99 @@ fn emit_system(
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
             let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
-            let target_variant = enum_map
-                .get(base_ty)
-                .and_then(|e| e.variants.iter().find(|v| v.name == step.to));
+            let en_opt = enum_map.get(base_ty).copied();
+            let is_computed =
+                en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
+            let target_variant =
+                en_opt.and_then(|e| e.variants.iter().find(|v| v.name == step.to));
             let is_unit_target = target_variant.is_some_and(|v| v.fields.is_empty());
             let target_has_self_loop = target_variant.is_some_and(|v| {
                 v.transitions
                     .iter()
                     .any(|t| t.target == step.to && t.event == step.event)
             });
+
+            if is_computed {
+                let ev_method = to_snake_case(&step.event);
+                let call_args: Vec<String> = step
+                    .event_args
+                    .iter()
+                    .map(|a| {
+                        rewrite_atomic_arg_expr(a, s, &atomic.params, &clone_atomic_params, false)
+                    })
+                    .collect();
+                let args_joined = call_args.join(", ");
+                if step.is_wildcard() {
+                    if target_has_self_loop {
+                        writeln!(
+                            out,
+                            "        let __rec = candidate.{}.{}({})?;",
+                            step.field, ev_method, args_joined
+                        )
+                        .unwrap();
+                        writeln!(out, "        if __rec.to != \"{}\" {{", step.to).unwrap();
+                        writeln!(
+                            out,
+                            "            return Err(TransitionError::InvalidTransition {{ from: __rec.from, event: \"{}\", to: __rec.to }});",
+                            step.event
+                        )
+                        .unwrap();
+                        writeln!(out, "        }}").unwrap();
+                    } else {
+                        writeln!(
+                            out,
+                            "        if candidate.{}.state_name() != \"{}\" {{",
+                            step.field, step.to
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "            let __rec = candidate.{}.{}({})?;",
+                            step.field, ev_method, args_joined
+                        )
+                        .unwrap();
+                        writeln!(out, "            if __rec.to != \"{}\" {{", step.to).unwrap();
+                        writeln!(
+                            out,
+                            "                return Err(TransitionError::InvalidTransition {{ from: __rec.from, event: \"{}\", to: __rec.to }});",
+                            step.event
+                        )
+                        .unwrap();
+                        writeln!(out, "            }}").unwrap();
+                        writeln!(out, "        }}").unwrap();
+                    }
+                } else {
+                    writeln!(
+                        out,
+                        "        if candidate.{}.state_name() != \"{}\" {{",
+                        step.field, step.from
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "            return Err(TransitionError::InvalidTransition {{ from: candidate.{}.state_name(), event: \"{}\", to: \"{}\" }});",
+                        step.field, step.event, step.to
+                    )
+                    .unwrap();
+                    writeln!(out, "        }}").unwrap();
+                    writeln!(
+                        out,
+                        "        let __rec = candidate.{}.{}({})?;",
+                        step.field, ev_method, args_joined
+                    )
+                    .unwrap();
+                    writeln!(out, "        if __rec.to != \"{}\" {{", step.to).unwrap();
+                    writeln!(
+                        out,
+                        "            return Err(TransitionError::InvalidTransition {{ from: __rec.from, event: \"{}\", to: __rec.to }});",
+                        step.event
+                    )
+                    .unwrap();
+                    writeln!(out, "        }}").unwrap();
+                }
+                continue;
+            }
+
             let next_expr = if is_unit_target {
                 format!("{}::{}", base_ty, step.to)
             } else {
@@ -1376,7 +2847,7 @@ fn emit_leptos_system_store(
                 .is_some_and(|v| v.fields.is_empty())
                 || type_unions
                     .get(base_ty)
-                    .is_some_and(|tu| tu.variants.iter().any(|v| v == init_name))
+                    .is_some_and(|tu| tu.variants.iter().any(|v| &v.name == init_name))
         });
         if !is_unit_initial {
             params.push(format!("{}: {}", f.name, map_rust_type(&f.ty)));
@@ -1786,20 +3257,27 @@ fn emit_leptos_system_store(
         let mut extra_args = Vec::new();
         let mut stepped_fields: HashSet<&str> = HashSet::new();
 
+        for p in &atomic.params {
+            extra_params.push(format!("{}: {}", p.name, map_rust_type(&p.ty)));
+            extra_args.push(p.name.clone());
+        }
         for step in &atomic.steps {
             stepped_fields.insert(step.field.as_str());
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
             let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
-            let is_unit_target = enum_map
-                .get(base_ty)
+            let en_opt = enum_map.get(base_ty).copied();
+            let is_computed =
+                en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
+            let is_unit_target = en_opt
                 .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
                 .is_some_and(|v| v.fields.is_empty());
-            if !is_unit_target {
+            if !is_computed && !is_unit_target {
                 extra_params.push(format!("next_{}: {}", step.field, map_rust_type(&field.ty)));
                 extra_args.push(format!("next_{}", step.field));
             }
         }
+        let clone_atomic_params = collect_multi_use_atomic_params(atomic);
 
         // Wrapper `<atomic>(self, ...) -> Result<(), TransitionError>`
         writeln!(out).unwrap();
@@ -1924,20 +3402,17 @@ fn emit_leptos_system_store(
                 let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
                 let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
                 let field_rust_ty = map_rust_type(&field.ty);
-                let target_variant = enum_map
-                    .get(base_ty)
-                    .and_then(|e| e.variants.iter().find(|v| v.name == step.to));
+                let en_opt = enum_map.get(base_ty).copied();
+                let is_computed =
+                    en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
+                let target_variant =
+                    en_opt.and_then(|e| e.variants.iter().find(|v| v.name == step.to));
                 let is_unit_target = target_variant.is_some_and(|v| v.fields.is_empty());
                 let target_has_self_loop = target_variant.is_some_and(|v| {
                     v.transitions
                         .iter()
                         .any(|t| t.target == step.to && t.event == step.event)
                 });
-                let next_expr = if is_unit_target {
-                    format!("{}::{}", base_ty, step.to)
-                } else {
-                    format!("next_{}", step.field)
-                };
 
                 writeln!(
                     out,
@@ -1945,6 +3420,143 @@ fn emit_leptos_system_store(
                     step.field, field_rust_ty
                 )
                 .unwrap();
+
+                if is_computed {
+                    let ev_method = to_snake_case(&step.event);
+                    let call_args: Vec<String> = step
+                        .event_args
+                        .iter()
+                        .map(|a| {
+                            rewrite_atomic_arg_expr(
+                                a,
+                                s,
+                                &atomic.params,
+                                &clone_atomic_params,
+                                true,
+                            )
+                        })
+                        .collect();
+                    let args_joined = call_args.join(", ");
+                    if step.is_wildcard() {
+                        if target_has_self_loop {
+                            writeln!(
+                                out,
+                                "            let mut __next = (*self.{}.read_untracked()).clone();",
+                                step.field
+                            )
+                            .unwrap();
+                            writeln!(
+                                out,
+                                "            let __rec = __next.{}({})?;",
+                                ev_method, args_joined
+                            )
+                            .unwrap();
+                            writeln!(out, "            if __rec.to != \"{}\" {{", step.to).unwrap();
+                            writeln!(
+                                out,
+                                "                return Err(TransitionError::InvalidTransition {{ from: __rec.from, event: \"{}\", to: __rec.to }});",
+                                step.event
+                            )
+                            .unwrap();
+                            writeln!(out, "            }}").unwrap();
+                            writeln!(out, "            __records.push(__rec);").unwrap();
+                            writeln!(
+                                out,
+                                "            if __next != *self.{}.read_untracked() {{ Some(__next) }} else {{ None }}",
+                                step.field
+                            )
+                            .unwrap();
+                        } else {
+                            writeln!(
+                                out,
+                                "            if (*self.{}.read_untracked()).state_name() == \"{}\" {{",
+                                step.field, step.to
+                            )
+                            .unwrap();
+                            writeln!(out, "                None").unwrap();
+                            writeln!(out, "            }} else {{").unwrap();
+                            writeln!(
+                                out,
+                                "                let mut __next = (*self.{}.read_untracked()).clone();",
+                                step.field
+                            )
+                            .unwrap();
+                            writeln!(
+                                out,
+                                "                let __rec = __next.{}({})?;",
+                                ev_method, args_joined
+                            )
+                            .unwrap();
+                            writeln!(out, "                if __rec.to != \"{}\" {{", step.to)
+                                .unwrap();
+                            writeln!(
+                                out,
+                                "                    return Err(TransitionError::InvalidTransition {{ from: __rec.from, event: \"{}\", to: __rec.to }});",
+                                step.event
+                            )
+                            .unwrap();
+                            writeln!(out, "                }}").unwrap();
+                            writeln!(out, "                __records.push(__rec);").unwrap();
+                            writeln!(
+                                out,
+                                "                if __next != *self.{}.read_untracked() {{ Some(__next) }} else {{ None }}",
+                                step.field
+                            )
+                            .unwrap();
+                            writeln!(out, "            }}").unwrap();
+                        }
+                    } else {
+                        writeln!(
+                            out,
+                            "            let __from = (*self.{}.read_untracked()).state_name();",
+                            step.field
+                        )
+                        .unwrap();
+                        writeln!(out, "            if __from != \"{}\" {{", step.from).unwrap();
+                        writeln!(
+                            out,
+                            "                return Err(TransitionError::InvalidTransition {{ from: __from, event: \"{}\", to: \"{}\" }});",
+                            step.event, step.to
+                        )
+                        .unwrap();
+                        writeln!(out, "            }}").unwrap();
+                        writeln!(
+                            out,
+                            "            let mut __next = (*self.{}.read_untracked()).clone();",
+                            step.field
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "            let __rec = __next.{}({})?;",
+                            ev_method, args_joined
+                        )
+                        .unwrap();
+                        writeln!(out, "            if __rec.to != \"{}\" {{", step.to).unwrap();
+                        writeln!(
+                            out,
+                            "                return Err(TransitionError::InvalidTransition {{ from: __rec.from, event: \"{}\", to: __rec.to }});",
+                            step.event
+                        )
+                        .unwrap();
+                        writeln!(out, "            }}").unwrap();
+                        writeln!(out, "            __records.push(__rec);").unwrap();
+                        writeln!(
+                            out,
+                            "            if __next != *self.{}.read_untracked() {{ Some(__next) }} else {{ None }}",
+                            step.field
+                        )
+                        .unwrap();
+                    }
+                    writeln!(out, "        }};").unwrap();
+                    continue;
+                }
+
+                let next_expr = if is_unit_target {
+                    format!("{}::{}", base_ty, step.to)
+                } else {
+                    format!("next_{}", step.field)
+                };
                 if step.is_wildcard() {
                     if !is_unit_target {
                         writeln!(
@@ -2300,6 +3912,7 @@ fn emit_leptos_system_store(
     writeln!(out, "}}\n").unwrap();
 }
 
+
 fn contains_self_field_ref(expr: &str, needle: &str) -> bool {
     let bytes = expr.as_bytes();
     let nbytes = needle.as_bytes();
@@ -2432,6 +4045,7 @@ fn emit_holes_blanket_wrapper(
     writeln!(out, "}}\n").unwrap();
 }
 
+
 fn emit_holes_trait(out: &mut String, holes: &[&HoleDef], opts: &CodegenOptions) {
     writeln!(
         out,
@@ -2521,11 +4135,15 @@ fn emit_holes_trait(out: &mut String, holes: &[&HoleDef], opts: &CodegenOptions)
     }
 }
 
-fn emit_generated_tests(out: &mut String, item_count: usize) {
+fn emit_generated_tests(out: &mut String, item_count: usize, only_types: bool) {
     writeln!(out, "#[cfg(test)]\nmod generated_tests {{").unwrap();
     writeln!(out, "    #[test]").unwrap();
     writeln!(out, "    fn spec_compiles_and_has_machines() {{").unwrap();
-    writeln!(out, "        assert!({} > 0);", item_count).unwrap();
+    if only_types && item_count == 0 {
+        writeln!(out, "        assert_eq!(super::SPEC_HASH.len(), 16);").unwrap();
+    } else {
+        writeln!(out, "        assert!({} > 0);", item_count).unwrap();
+    }
     writeln!(out, "    }}").unwrap();
     writeln!(out, "}}").unwrap();
 }
@@ -3106,16 +4724,37 @@ fn parse_paren_binder(
     Some((var, col, body.trim().to_string(), j))
 }
 
-fn uses_sum_invariant(pkg: &LoadedPackage) -> bool {
-    file_uses_sum_invariant(&pkg.root) || pkg.modules.values().any(file_uses_sum_invariant)
-}
-
 fn file_uses_sum_invariant(file: &SpecFile) -> bool {
     file.items.iter().any(|it| match it {
         Item::Invariant(inv) => inv.clauses.iter().any(|c| match c {
             InvariantClause::Global { expr, .. } => expr.contains("sum(") || expr.contains("sum ("),
             _ => false,
         }),
+        _ => false,
+    })
+}
+
+fn file_uses_sum_in_emitted(
+    file: &SpecFile,
+    opts: &CodegenOptions,
+    emit_enums: Option<&HashSet<String>>,
+) -> bool {
+    if opts.only_types {
+        return false;
+    }
+    file.items.iter().any(|it| match it {
+        Item::Invariant(inv) => {
+            let target_emitted = opts.only_systems.is_empty()
+                || opts.only_systems.contains(&inv.target)
+                || emit_enums.is_none_or(|allowed| allowed.contains(&inv.target));
+            target_emitted
+                && inv.clauses.iter().any(|c| match c {
+                    InvariantClause::Global { expr, .. } => {
+                        expr.contains("sum(") || expr.contains("sum (")
+                    }
+                    _ => false,
+                })
+        }
         _ => false,
     })
 }
@@ -3153,6 +4792,15 @@ fn map_rust_type(ty: &str) -> String {
 }
 
 fn uses_type(file: &SpecFile, name: &str) -> bool {
+    uses_type_in_emitted(file, name, &CodegenOptions::default(), None)
+}
+
+fn uses_type_in_emitted(
+    file: &SpecFile,
+    name: &str,
+    opts: &CodegenOptions,
+    emit_enums: Option<&HashSet<String>>,
+) -> bool {
     let needle = format!("{}<", name);
     for item in &file.items {
         match item {
@@ -3166,17 +4814,33 @@ fn uses_type(file: &SpecFile, name: &str) -> bool {
                     return true;
                 }
             }
-            Item::Enum(e) => {
+            Item::Enum(e)
+                if !opts.only_types
+                    && emit_enums.is_none_or(|allowed| allowed.contains(&e.name)) =>
+            {
                 if e.variants
                     .iter()
                     .flat_map(|v| v.fields.iter())
                     .any(|f| f.ty.contains(&needle))
+                    || e.variants
+                        .iter()
+                        .flat_map(|v| v.transitions.iter())
+                        .flat_map(|t| t.event_params.iter())
+                        .any(|p| p.ty.contains(&needle))
                 {
                     return true;
                 }
             }
-            Item::System(s) => {
-                if s.fields.iter().any(|f| f.ty.contains(&needle)) {
+            Item::System(s)
+                if !opts.only_types
+                    && (opts.only_systems.is_empty() || opts.only_systems.contains(&s.name)) =>
+            {
+                if s.fields.iter().any(|f| f.ty.contains(&needle))
+                    || s.atomics
+                        .iter()
+                        .flat_map(|a| a.params.iter())
+                        .any(|p| p.ty.contains(&needle))
+                {
                     return true;
                 }
             }
@@ -3186,8 +4850,9 @@ fn uses_type(file: &SpecFile, name: &str) -> bool {
                 }
             }
             Item::Hole(h)
-                if h.params.iter().any(|p| p.ty.contains(&needle))
-                    || h.ret_ty.as_ref().is_some_and(|r| r.contains(&needle)) =>
+                if !opts.only_types
+                    && (h.params.iter().any(|p| p.ty.contains(&needle))
+                        || h.ret_ty.as_ref().is_some_and(|r| r.contains(&needle))) =>
             {
                 return true;
             }

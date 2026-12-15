@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -6,10 +7,13 @@ use std::process::{self, Command};
 use spec_lang::ast::Item;
 use spec_lang::codegen::{
     CodegenOptions, ReactiveTarget, generate_holes_scaffold, generate_rust_package,
-    generate_rust_package_with_options,
+    generate_rust_package_with_options, generate_rust_std_modules, parse_external_mod_arg,
+    validate_codegen_options, validate_rust_module_path,
 };
 use spec_lang::codegen_python::{generate_python_holes_scaffold, generate_python_package};
-use spec_lang::hash::{compute_spec_hash, verify_generated_sync};
+use spec_lang::hash::{
+    compute_spec_hash_with_options, compute_std_spec_hash, verify_generated_sync,
+};
 use spec_lang::inspect::inspect_package_json;
 use spec_lang::loader::{STD_MODULES, std_module_source};
 use spec_lang::{check_file, compile_file_to_python, compile_file_to_rust, verify_file};
@@ -60,6 +64,10 @@ COMMANDS:
                                  --serde                 Derive serde::Serialize/Deserialize (rust only)
                                  --reactive <leptos>     Emit fine-grained reactive stores (rust only)
                                  --reactive-cfg <feat>   Gate emitted reactive stores behind #[cfg(feature = \"<feat>\")]
+                                 --external-std <path>   Reference shared std::* module via `pub use <path>::std_*` (rust only)
+                                 --external-mod <k=path> Reference shared local module via `pub use <path> as mod_<k>` (repeatable, rust only)
+                                 --only-types            Emit only domain types, aliases, value enums, and pure fns (rust only)
+                                 --only-system <Name>    Emit only named root system(s) + referenced FSMs (repeatable, rust only)
                                  -o <out>                Write output to file (default: stdout)
                                  --check                 Verify <out> matches spec & was not hand-edited
                                  --holes <file>          Scaffold starter Holes (no overwrite)
@@ -69,7 +77,8 @@ COMMANDS:
     test <path>... [OPTS]      Compile .spec file(s) and run `rustc --test` (or `python3`)
                                  --target <rust|python>  Target to test (default: rust)
     new <name>                 Scaffold a ready-to-run Cargo crate wired to app.spec
-    std [module]               List embedded std:: modules, or print a module's spec
+    std [module | emit]        List embedded std:: modules, print a spec, or emit shared Rust std
+                                 emit [--serde] [--check] [-o <out>]  Emit all std::* modules to one Rust file
 
 FLAGS:
     -h, --help                 Show this help message
@@ -241,7 +250,7 @@ fn cmd_verify(args: &[String]) {
 fn cmd_build(args: &[String]) {
     if args.is_empty() || args.iter().any(|a| a == "-h" || a == "--help") {
         println!(
-            "Usage: specc build <file.spec> [--target rust|python] [--serde] [--reactive leptos] [--reactive-cfg <feature>] [-o <output>] [--check] [--holes <holes>] [--force]"
+            "Usage: specc build <file.spec> [--target rust|python] [--serde] [--reactive leptos] [--reactive-cfg <feature>] [--external-std <rust_mod_path>] [--external-mod <name=rust_mod_path>]... [--only-types | --only-system <Name>...] [-o <output>] [--check] [--holes <holes>] [--force]"
         );
         return;
     }
@@ -255,6 +264,10 @@ fn cmd_build(args: &[String]) {
     let mut serde = false;
     let mut reactive = ReactiveTarget::None;
     let mut reactive_cfg: Option<String> = None;
+    let mut external_std: Option<String> = None;
+    let mut external_mods: BTreeMap<String, String> = BTreeMap::new();
+    let mut only_types = false;
+    let mut only_systems: BTreeSet<String> = BTreeSet::new();
 
     let mut i = 0;
     while i < args.len() {
@@ -332,6 +345,88 @@ fn cmd_build(args: &[String]) {
                 reactive_cfg = Some(feat.to_string());
                 i += 2;
             }
+            "--external-std" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected Rust module path after '--external-std'");
+                    process::exit(1);
+                }
+                match validate_rust_module_path(&args[i + 1]) {
+                    Ok(valid) => external_std = Some(valid),
+                    Err(err) => {
+                        eprintln!("error: {}", err);
+                        process::exit(1);
+                    }
+                }
+                i += 2;
+            }
+            arg if arg.starts_with("--external-std=") => {
+                let raw = &arg["--external-std=".len()..];
+                match validate_rust_module_path(raw) {
+                    Ok(valid) => external_std = Some(valid),
+                    Err(err) => {
+                        eprintln!("error: {}", err);
+                        process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            "--external-mod" => {
+                if i + 1 >= args.len() {
+                    eprintln!(
+                        "error: expected '<spec_mod_name>=<rust_module_path>' after '--external-mod'"
+                    );
+                    process::exit(1);
+                }
+                match parse_external_mod_arg(&args[i + 1]) {
+                    Ok((name, rust_path)) => {
+                        external_mods.insert(name, rust_path);
+                    }
+                    Err(err) => {
+                        eprintln!("error: {}", err);
+                        process::exit(1);
+                    }
+                }
+                i += 2;
+            }
+            arg if arg.starts_with("--external-mod=") => {
+                let raw = &arg["--external-mod=".len()..];
+                match parse_external_mod_arg(raw) {
+                    Ok((name, rust_path)) => {
+                        external_mods.insert(name, rust_path);
+                    }
+                    Err(err) => {
+                        eprintln!("error: {}", err);
+                        process::exit(1);
+                    }
+                }
+                i += 1;
+            }
+            "--only-types" => {
+                only_types = true;
+                i += 1;
+            }
+            "--only-system" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected system name after '--only-system'");
+                    process::exit(1);
+                }
+                let sys_name = args[i + 1].trim();
+                if sys_name.is_empty() {
+                    eprintln!("error: system name after '--only-system' must not be empty");
+                    process::exit(1);
+                }
+                only_systems.insert(sys_name.to_string());
+                i += 2;
+            }
+            arg if arg.starts_with("--only-system=") => {
+                let sys_name = arg["--only-system=".len()..].trim();
+                if sys_name.is_empty() {
+                    eprintln!("error: system name after '--only-system=' must not be empty");
+                    process::exit(1);
+                }
+                only_systems.insert(sys_name.to_string());
+                i += 1;
+            }
             other if !other.starts_with('-') && input.is_none() => {
                 input = Some(PathBuf::from(other));
                 i += 1;
@@ -371,6 +466,33 @@ fn cmd_build(args: &[String]) {
         process::exit(2);
     }
 
+    if external_std.is_some() && target != "rust" {
+        eprintln!("error: '--external-std' is only supported for '--target rust'");
+        process::exit(1);
+    }
+
+    if !external_mods.is_empty() && target != "rust" {
+        eprintln!("error: '--external-mod' is only supported for '--target rust'");
+        process::exit(1);
+    }
+
+    if (only_types || !only_systems.is_empty()) && target != "rust" {
+        eprintln!(
+            "error: '--only-types' and '--only-system' are only supported for '--target rust'"
+        );
+        process::exit(1);
+    }
+
+    if only_types && !only_systems.is_empty() {
+        eprintln!("error: '--only-types' cannot be combined with '--only-system'");
+        process::exit(1);
+    }
+
+    if only_types && reactive != ReactiveTarget::None {
+        eprintln!("error: '--only-types' cannot be combined with '--reactive'");
+        process::exit(1);
+    }
+
     let pkg = match check_file(&input) {
         Ok(p) => p,
         Err(errs) => {
@@ -380,6 +502,23 @@ fn cmd_build(args: &[String]) {
             process::exit(1);
         }
     };
+
+    let codegen_opts = CodegenOptions {
+        serde,
+        reactive,
+        reactive_cfg,
+        external_std,
+        external_mods,
+        only_types,
+        only_systems,
+    };
+
+    if target == "rust"
+        && let Err(err) = validate_codegen_options(&pkg, &codegen_opts)
+    {
+        eprintln!("error: {}", err);
+        process::exit(1);
+    }
 
     if check_sync {
         let Some(path) = &out_path else {
@@ -397,7 +536,13 @@ fn cmd_build(args: &[String]) {
                 process::exit(1);
             }
         };
-        let expected_spec_hash = compute_spec_hash(&pkg);
+        let expected_spec_hash = compute_spec_hash_with_options(
+            &pkg,
+            codegen_opts.external_std.as_deref(),
+            &codegen_opts.external_mods,
+            codegen_opts.only_types,
+            &codegen_opts.only_systems,
+        );
         let comment_prefix = if target == "python" { "#" } else { "//" };
         match verify_generated_sync(&existing, &expected_spec_hash, comment_prefix) {
             Ok(()) => {
@@ -419,14 +564,7 @@ fn cmd_build(args: &[String]) {
     let generated = if target == "python" {
         generate_python_package(&pkg)
     } else {
-        generate_rust_package_with_options(
-            &pkg,
-            CodegenOptions {
-                serde,
-                reactive,
-                reactive_cfg,
-            },
-        )
+        generate_rust_package_with_options(&pkg, codegen_opts)
     };
 
     if let Some(path) = &out_path {
@@ -749,8 +887,16 @@ This project is driven by `app.spec` compiled with `specc`.
 }
 
 fn cmd_std(args: &[String]) {
+    if args.first().map(|s| s.as_str()) == Some("emit") {
+        cmd_std_emit(&args[1..]);
+        return;
+    }
+
     if args.iter().any(|a| a == "-h" || a == "--help") {
-        println!("Usage: specc std [resilience | sync | flow]");
+        println!(
+            "Usage:\n  specc std                                         List embedded std:: modules\n  specc std <module>                                Print a module's full specification ({})\n  specc std emit [--serde] [--check] [-o <output>]  Emit all std::* modules to a single Rust file",
+            STD_MODULES.join(" | ")
+        );
         return;
     }
 
@@ -793,7 +939,87 @@ fn cmd_std(args: &[String]) {
             .collect();
         println!("  std::{:<12} {}", name, exports.join(", "));
     }
-    println!("\nRun `specc std <module>` to print a module's full specification.");
+    println!(
+        "\nRun `specc std <module>` to print a module's full specification, or `specc std emit [-o <file>]` to emit a shared Rust std module."
+    );
+}
+
+fn cmd_std_emit(args: &[String]) {
+    if args.iter().any(|a| a == "-h" || a == "--help") {
+        println!("Usage: specc std emit [--serde] [--check] [-o <output>]");
+        return;
+    }
+
+    let mut serde = false;
+    let mut check_sync = false;
+    let mut out_path: Option<PathBuf> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--serde" => {
+                serde = true;
+                i += 1;
+            }
+            "--check" => {
+                check_sync = true;
+                i += 1;
+            }
+            "-o" | "--out" => {
+                if i + 1 >= args.len() {
+                    eprintln!("error: expected path after '{}'", args[i]);
+                    process::exit(1);
+                }
+                out_path = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            other => {
+                eprintln!("error: unexpected argument '{}' in `specc std emit`", other);
+                process::exit(1);
+            }
+        }
+    }
+
+    if check_sync {
+        let Some(path) = &out_path else {
+            eprintln!("error: `--check` requires `-o <generated-file>`");
+            process::exit(1);
+        };
+        let existing = match fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!(
+                    "error: failed to read generated file '{}' ({}) — run `specc std emit` first",
+                    path.display(),
+                    e
+                );
+                process::exit(1);
+            }
+        };
+        let expected_spec_hash = compute_std_spec_hash(serde);
+        match verify_generated_sync(&existing, &expected_spec_hash, "//") {
+            Ok(()) => {
+                println!(
+                    "ok (in sync): std::* <-> {} (spec-hash: {})",
+                    path.display(),
+                    expected_spec_hash
+                );
+                return;
+            }
+            Err(err) => {
+                eprintln!("error [{}]: {}", path.display(), err);
+                process::exit(1);
+            }
+        }
+    }
+
+    let generated = generate_rust_std_modules(serde);
+    if let Some(path) = &out_path {
+        write_with_parents(path, &generated);
+        println!("built (rust): std::* -> {}", path.display());
+    } else {
+        print!("{}", generated);
+    }
 }
 
 fn write_with_parents(path: &Path, content: &str) {

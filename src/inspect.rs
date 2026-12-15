@@ -101,7 +101,28 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
             writeln!(out, "    {{").unwrap();
             writeln!(out, "      \"name\": {},", json_str(&tu.name)).unwrap();
             writeln!(out, "      \"module\": {},", json_opt_str(*m)).unwrap();
-            write_str_list(out, 6, "variants", &tu.variants, false);
+            let variant_names: Vec<String> = tu.variants.iter().map(|v| v.name.clone()).collect();
+            if tu.has_wire_codec() {
+                write_str_list(out, 6, "variants", &variant_names, true);
+                if let Some(wc) = tu.wire_case {
+                    writeln!(out, "      \"wire_case\": {},", json_str(wc.as_str())).unwrap();
+                }
+                writeln!(out, "      \"wire\": {{").unwrap();
+                for (idx, v) in tu.variants.iter().enumerate() {
+                    let comma = if idx + 1 < tu.variants.len() { "," } else { "" };
+                    writeln!(
+                        out,
+                        "        {}: {}{}",
+                        json_str(&v.name),
+                        json_str(&tu.resolved_wire_name(v)),
+                        comma
+                    )
+                    .unwrap();
+                }
+                writeln!(out, "      }}").unwrap();
+            } else {
+                write_str_list(out, 6, "variants", &variant_names, false);
+            }
             write!(out, "    }}").unwrap();
         },
     );
@@ -153,12 +174,45 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
                 writeln!(out, "          \"from\": {},", json_str(from)).unwrap();
                 writeln!(out, "          \"event\": {},", json_str(&t.event)).unwrap();
                 writeln!(out, "          \"to\": {},", json_str(&t.target)).unwrap();
-                writeln!(
-                    out,
-                    "          \"guard\": {}",
-                    json_opt_str(t.guard.as_deref())
-                )
-                .unwrap();
+                if t.is_computed() {
+                    writeln!(
+                        out,
+                        "          \"guard\": {},",
+                        json_opt_str(t.guard.as_deref())
+                    )
+                    .unwrap();
+                    let param_fields: Vec<Field> = t
+                        .event_params
+                        .iter()
+                        .map(|p| Field {
+                            name: p.name.clone(),
+                            ty: p.ty.clone(),
+                        })
+                        .collect();
+                    write_fields_array(out, 10, "event_params", &param_fields, true);
+                    write_array(
+                        out,
+                        10,
+                        "field_updates",
+                        &t.field_updates,
+                        true,
+                        |out, u| {
+                            writeln!(out, "            {{").unwrap();
+                            writeln!(out, "              \"field\": {},", json_str(&u.field))
+                                .unwrap();
+                            writeln!(out, "              \"expr\": {}", json_str(&u.expr)).unwrap();
+                            write!(out, "            }}").unwrap();
+                        },
+                    );
+                    writeln!(out, "          \"spread_prev\": {}", t.spread_prev).unwrap();
+                } else {
+                    writeln!(
+                        out,
+                        "          \"guard\": {}",
+                        json_opt_str(t.guard.as_deref())
+                    )
+                    .unwrap();
+                }
                 write!(out, "        }}").unwrap();
             },
         );
@@ -188,6 +242,17 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
         write_array(out, 6, "atomics", &s.atomics, false, |out, a| {
             writeln!(out, "        {{").unwrap();
             writeln!(out, "          \"name\": {},", json_str(&a.name)).unwrap();
+            if !a.params.is_empty() {
+                let param_fields: Vec<Field> = a
+                    .params
+                    .iter()
+                    .map(|p| Field {
+                        name: p.name.clone(),
+                        ty: p.ty.clone(),
+                    })
+                    .collect();
+                write_fields_array(out, 10, "params", &param_fields, true);
+            }
             let req_strs: Vec<String> = a.requires.iter().map(|r| r.expr.clone()).collect();
             write_str_list(out, 10, "requires", &req_strs, true);
             write_array(out, 10, "steps", &a.steps, false, |out, st| {
@@ -195,7 +260,12 @@ pub fn inspect_package_json(pkg: &LoadedPackage) -> String {
                 writeln!(out, "              \"field\": {},", json_str(&st.field)).unwrap();
                 writeln!(out, "              \"from\": {},", json_str(&st.from)).unwrap();
                 writeln!(out, "              \"to\": {},", json_str(&st.to)).unwrap();
-                writeln!(out, "              \"event\": {}", json_str(&st.event)).unwrap();
+                if st.event_args.is_empty() {
+                    writeln!(out, "              \"event\": {}", json_str(&st.event)).unwrap();
+                } else {
+                    writeln!(out, "              \"event\": {},", json_str(&st.event)).unwrap();
+                    write_str_list(out, 14, "event_args", &st.event_args, false);
+                }
                 write!(out, "            }}").unwrap();
             });
             write!(out, "        }}").unwrap();
@@ -333,11 +403,21 @@ fn collect_active_module_items(pkg: &LoadedPackage) -> BTreeMap<&str, HashSet<&s
                         for f in &v.fields {
                             collect_type_idents(&f.ty, &mut referenced_idents);
                         }
+                        for t in &v.transitions {
+                            for p in &t.event_params {
+                                collect_type_idents(&p.ty, &mut referenced_idents);
+                            }
+                        }
                     }
                 }
                 Item::System(s) if s.name == item_name => {
                     for f in &s.fields {
                         collect_type_idents(&f.ty, &mut referenced_idents);
+                    }
+                    for a in &s.atomics {
+                        for p in &a.params {
+                            collect_type_idents(&p.ty, &mut referenced_idents);
+                        }
                     }
                 }
                 Item::PureFn(f) if f.name == item_name => {

@@ -73,4 +73,55 @@ When `specc build` compiles a multi-file spec into a single standalone Rust file
 
 Shared **library modules** that contain only type aliases (`type PriceMicros = i64;`), `type` structs, and pure `fn` helpers (with zero `enum` or `system` machines) are also first-class: they can be imported via `use self::types::{...}` and verified standalone with `specc check` and `specc test`.
 
+---
+
+## Deduplicating Shared Modules Across a Crate (`--external-std`, `--external-mod`, `specc std emit`)
+
+By default, every `specc build` output file is 100% self-contained: it inlines all imported `std::*` and `self::*` submodules. When a Rust crate compiles many `.spec` files that all share `std::*` and a common local module (such as `self::common` or `self::types`), inlining creates two problems:
+
+1. **Redundant codegen:** Every generated file re-emits the same `std_*` and `mod_common` state machines.
+2. **Nominal type duplication:** `gen_a::mod_common::UserId` and `gen_b::mod_common::UserId` become distinct Rust types, requiring conversion shims.
+
+To emit each shared module once and unify all Rust types across generated files:
+
+```bash
+# 1. Emit all 6 embedded std::* modules + shared TransitionError/TransitionRecord once
+specc std emit --serde -o src/std_modules.rs
+
+# 2. Emit your shared local module once
+specc build specs/common.spec --serde --external-std crate::std_modules -o src/gen_common.rs
+
+# 3. Compile each consumer referencing the shared modules via `pub use`
+specc build specs/service_a.spec --serde \
+  --external-std crate::std_modules \
+  --external-mod common=crate::gen_common \
+  -o src/gen_service_a.rs
+```
+
+With `--external-std` and `--external-mod` (Rust target only):
+
+- Instead of inlining `pub mod std_sync { ... }` or `pub mod mod_common { ... }`, `specc` emits `pub use crate::std_modules::std_sync;` and `pub use crate::gen_common as mod_common;` (once per unique imported module) and skips recursing into externalized module bodies.
+- `TransitionError`, `TransitionRecord`, `StateMeta`, `TransitionMeta`, and `MachineMeta` are re-exported from `--external-std`, so `atomic` transitions stepping externalized `std::*` or local `enum` machines share one nominal error and audit type.
+- `--external-std` and `--external-mod` are folded into the `spec-hash` header, so `specc build --check` (and `specc std emit --check`) catch any flag drift in CI. If a consumer passes `--serde --external-std ...`, `std_modules.rs` must also be emitted with `specc std emit --serde` (enforced at compile time via `STD_SERDE_ENABLED`).
+
+---
+
+## Scoped / Selective Codegen (`--only-types`, `--only-system`)
+
+When a single `.spec` file defines shared domain records and value enums alongside multiple composed `system` state machines, downstream crates often need only the domain types (for example, a shared wire crate) or only one subsystem. `specc build` supports two scoped Rust codegen modes:
+
+```bash
+# Emit ONLY domain types, aliases, value enums (with #[wire] codecs), pure fns, and needed imports
+specc build specs/workspace.spec --serde --only-types -o crates/wire/src/gen_types.rs
+
+# Emit root types, pure fns, Holes, and ONLY selected system(s) + their referenced FSMs
+specc build specs/workspace.spec --serde \
+  --only-system OrderGate --only-system RiskGate \
+  -o crates/engine/src/gen_gates.rs
+```
+
+- **`--only-types`** skips all FSM `enum`s, `system`s, reactive stores, `Holes` traits, and unused runtime metadata (`TransitionError` / `MachineMeta`), and only re-exports external modules referenced by the emitted types and pure functions. Cannot be combined with `--only-system` or `--reactive`.
+- **`--only-system <Name>`** (repeatable) validates that every `<Name>` exists as a `system` in the root `.spec` file and emits only the requested system(s) plus the FSM `enum`s transitively referenced by them (compatible with `--serde`, `--reactive leptos`, `--external-std`, and `--external-mod`).
+- **Hash & CI sync:** Both `--only-types` and the canonical sorted set of `--only-system` names are folded into `spec-hash`, so `specc build --check` immediately flags any scoping-flag drift. Both flags are Rust-only (`--target python` rejects them).
+
 Next: [Chapter 7: Capstone — Holes, `async effect`, and a Real Multi-File System →](07_holes_and_building_a_real_system.md)

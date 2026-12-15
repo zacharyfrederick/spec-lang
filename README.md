@@ -73,11 +73,20 @@ specc build examples/webhook_retrying.spec --serde -o src/gen_spec.rs
 specc build examples/perp_trader/terminal.spec --serde --reactive leptos --reactive-cfg leptos -o src/gen_spec.rs
 specc build examples/webhook_retrying.spec --target python -o gen_spec.py --holes holes.py
 
+# Share one generated `std::*` module + local `.spec` modules across many specs (Rust)
+specc std emit --serde -o src/std_modules.rs
+specc build app.spec --serde --external-std crate::std_modules --external-mod common=crate::gen_common -o src/gen_app.rs
+
+# Emit lean scoped Rust crates (domain types only, or selected systems + their FSMs)
+specc build app.spec --serde --only-types -o src/gen_types.rs
+specc build app.spec --serde --only-system OrderGate --only-system RiskGate -o src/gen_gates.rs
+
 # Inspect a spec's state machines, types, invariants, and holes as JSON
 specc inspect examples/coordinated_intersection.spec --json
 
 # Verify a generated file matches its .spec and was not manually edited (dual spec-hash + body-hash)
 specc build --check examples/webhook_retrying.spec -o src/gen_spec.rs
+specc std emit --serde --check -o src/std_modules.rs
 
 # Browse embedded std:: modules
 specc std
@@ -112,12 +121,12 @@ python3 -m unittest discover -s examples/projects/python-webhook-worker -p "test
 | Primitive | Role |
 | :--- | :--- |
 | `use` | Rust-style imports from embedded `std::*` or local `self::*` / `super::*` `.spec` modules |
-| `type` | Domain structs (`pub struct`), type aliases (`type Name = TargetType;`), and closed value sum types (`type Role = Entry \| Stop \| Exit;`) |
-| `enum` | State machines with per-state typed payloads (`pub enum` + `Event` + `META` + `transition()` / `transition_audited()`) |
-| `->` / `-> !` | Allowed state transitions and terminal states (`is_terminal()`) |
-| `on` | Event that triggers a transition (also optional scope on transition invariants: `From -> To on Event { ... }`) |
-| `when` | Guard condition compiled into `transition()` |
-| `system` | Struct composing multiple machines with initial states (`new()`, `check_invariants()`, and `atomic` blocks with `* -> Target` wildcards & `require` preconditions) |
+| `type` | Domain structs (`pub struct`), type aliases (`type Name = TargetType;`), and closed value sum types (`type Role = Entry \| Stop \| Exit;`) with optional `#[wire(...)]` string codecs (`as_str()`, `ALL`, `Display`, `FromStr`, `AsRef<str>`, `--serde` renames) |
+| `enum` | State machines with per-state typed payloads (`pub enum` + `Event` + `META` + `transition()` / `transition_audited()` + 1-line computed event methods) |
+| `->` / `-> !` | Allowed state transitions (classic or computed `-> Target { field = expr, .. }`) and terminal states (`is_terminal()`) |
+| `on` | Event that triggers a transition, with optional typed payloads `on Event(arg: T)` (also optional scope on transition invariants: `From -> To on Event { ... }`) |
+| `when` | Guard condition compiled into `transition()` and computed event methods |
+| `system` | Struct composing multiple machines with initial states (`new()`, `check_invariants()`, and `atomic` blocks with optional parameters `atomic Name(arg: T)`, `* -> Target` wildcards & `require` preconditions) |
 | `invariant` | State, transition (`From -> To [on Event]`), and `system` invariants (`is Variant`, `forall`, filtered `sum(... where ...)`, `count`) |
 | `fn ... = <expr>;` | Single-expression pure spec helper (`pub fn` / `def`, usable inside `when` guards & `invariant`s) |
 | `fn` / `effect` / `async effect` + `implement;` | Pure vs. I/O typed holes compiled into `Holes` plus category-split `PureHoles`, `EffectHoles`, and native async `AsyncHoles` traits/Protocols |

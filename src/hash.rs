@@ -9,9 +9,10 @@
 //!   1. `body-hash` matches the file body below the header (catches manual edits).
 //!   2. `spec-hash` matches the current `.spec` + imported modules (catches stale builds).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
-use crate::loader::LoadedPackage;
+use crate::loader::{LoadedPackage, STD_MODULES, std_module_source};
 
 const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
 const FNV_PRIME: u64 = 0x100000001b3;
@@ -39,6 +40,34 @@ pub fn hash_hex(text: &str) -> String {
 
 /// Deterministic hash of the root `.spec` source and all loaded module sources.
 pub fn compute_spec_hash(pkg: &LoadedPackage) -> String {
+    compute_spec_hash_with_external(pkg, None, &BTreeMap::new())
+}
+
+/// Deterministic hash of the root `.spec` source, all loaded module sources,
+/// and canonicalized `--external-std` / `--external-mod` flags.
+///
+/// When both `external_std` is `None` and `external_mods` is empty, this produces
+/// a byte-for-byte identical digest to [`compute_spec_hash`].
+pub fn compute_spec_hash_with_external(
+    pkg: &LoadedPackage,
+    external_std: Option<&str>,
+    external_mods: &BTreeMap<String, String>,
+) -> String {
+    compute_spec_hash_with_options(pkg, external_std, external_mods, false, &BTreeSet::new())
+}
+
+/// Deterministic hash of the root `.spec` source, all loaded module sources,
+/// external module mappings, and selective codegen flags (`--only-types`, `--only-system`).
+///
+/// When `only_types` is `false` and `only_systems` is empty, this produces a
+/// byte-for-byte identical digest to [`compute_spec_hash_with_external`].
+pub fn compute_spec_hash_with_options(
+    pkg: &LoadedPackage,
+    external_std: Option<&str>,
+    external_mods: &BTreeMap<String, String>,
+    only_types: bool,
+    only_systems: &BTreeSet<String>,
+) -> String {
     let mut h = FNV_OFFSET_BASIS;
     h = fnv1a_update_normalized(h, "root\0");
     h = fnv1a_update_normalized(h, &pkg.root_source);
@@ -47,6 +76,39 @@ pub fn compute_spec_hash(pkg: &LoadedPackage) -> String {
         h = fnv1a_update_normalized(h, key);
         h = fnv1a_update_normalized(h, "\0");
         h = fnv1a_update_normalized(h, src);
+    }
+    if let Some(ext_std) = external_std {
+        h = fnv1a_update_normalized(h, "\0ext-std:");
+        h = fnv1a_update_normalized(h, ext_std);
+    }
+    for (name, rust_path) in external_mods {
+        h = fnv1a_update_normalized(h, "\0ext-mod:");
+        h = fnv1a_update_normalized(h, name);
+        h = fnv1a_update_normalized(h, "=");
+        h = fnv1a_update_normalized(h, rust_path);
+    }
+    if only_types {
+        h = fnv1a_update_normalized(h, "\0only-types:1");
+    }
+    for sys_name in only_systems {
+        h = fnv1a_update_normalized(h, "\0only-system:");
+        h = fnv1a_update_normalized(h, sys_name);
+    }
+    format!("{:016x}", h)
+}
+
+/// Deterministic hash of the embedded `std::*` module bundle and its codegen flags.
+pub fn compute_std_spec_hash(serde: bool) -> String {
+    let mut h = FNV_OFFSET_BASIS;
+    h = fnv1a_update_normalized(h, "std-bundle\0");
+    h = fnv1a_update_normalized(h, if serde { "serde=1\0" } else { "serde=0\0" });
+    for name in STD_MODULES {
+        h = fnv1a_update_normalized(h, "\0std:");
+        h = fnv1a_update_normalized(h, name);
+        h = fnv1a_update_normalized(h, "\0");
+        if let Some(src) = std_module_source(name) {
+            h = fnv1a_update_normalized(h, src);
+        }
     }
     format!("{:016x}", h)
 }

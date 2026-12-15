@@ -79,10 +79,33 @@ impl Parser {
     fn parse_file(&mut self) -> Result<SpecFile, String> {
         let mut items = Vec::new();
         while !self.at_eof() {
-            if self.is_ident("use") {
+            let mut wire_attr: Option<(WireCase, Span)> = None;
+            while self.peek().kind == TokenKind::Hash {
+                let (wc, attr_span) = self.parse_container_wire_attr()?;
+                if wire_attr.is_some() {
+                    return Err(format!(
+                        "Duplicate #[wire(...)] attribute at {}:{}",
+                        attr_span.line, attr_span.col
+                    ));
+                }
+                wire_attr = Some((wc, attr_span));
+            }
+
+            if self.is_ident("type") {
+                items.push(self.parse_type_or_alias(wire_attr)?);
+            } else if let Some((_, attr_span)) = wire_attr {
+                let tok = self.peek();
+                let target_desc = if tok.kind == TokenKind::Eof {
+                    "end of file".to_string()
+                } else {
+                    format!("'{}'", tok.lexeme)
+                };
+                return Err(format!(
+                    "#[wire(...)] at {}:{} is only supported on closed value enums (`type Name = A | B;`), not on {}",
+                    attr_span.line, attr_span.col, target_desc
+                ));
+            } else if self.is_ident("use") {
                 items.push(Item::Use(self.parse_use()?));
-            } else if self.is_ident("type") {
-                items.push(self.parse_type_or_alias()?);
             } else if self.is_ident("enum") {
                 items.push(Item::Enum(self.parse_enum()?));
             } else if self.is_ident("system") {
@@ -105,6 +128,95 @@ impl Parser {
             }
         }
         Ok(SpecFile { items })
+    }
+
+    fn parse_container_wire_attr(&mut self) -> Result<(WireCase, Span), String> {
+        let hash = self.expect_kind(TokenKind::Hash)?;
+        self.expect_kind(TokenKind::LBracket)?;
+        let (attr_name, attr_span) = self.expect_ident()?;
+        if attr_name != "wire" {
+            return Err(format!(
+                "Unknown attribute '#[{}]' at {}:{}; only '#[wire(...)]' is supported",
+                attr_name, attr_span.line, attr_span.col
+            ));
+        }
+        self.expect_kind(TokenKind::LParen)?;
+        let arg = self.peek().clone();
+        let wc = match arg.kind {
+            TokenKind::Ident(ref case_name) => {
+                self.bump();
+                WireCase::from_str_name(case_name).ok_or_else(|| {
+                    format!(
+                        "Unknown wire casing '{}' at {}:{} (expected one of: {})",
+                        case_name,
+                        arg.span.line,
+                        arg.span.col,
+                        WireCase::ALL_NAMES.join(", ")
+                    )
+                })?
+            }
+            _ => {
+                return Err(format!(
+                    "Expected wire casing identifier inside #[wire(...)] at {}:{}, found '{}' (expected one of: {})",
+                    arg.span.line,
+                    arg.span.col,
+                    arg.lexeme,
+                    WireCase::ALL_NAMES.join(", ")
+                ));
+            }
+        };
+        self.expect_kind(TokenKind::RParen)?;
+        self.expect_kind(TokenKind::RBracket)?;
+        Ok((wc, hash.span))
+    }
+
+    fn parse_variant_wire_attr(&mut self) -> Result<(String, Span), String> {
+        let hash = self.expect_kind(TokenKind::Hash)?;
+        self.expect_kind(TokenKind::LBracket)?;
+        let (attr_name, attr_span) = self.expect_ident()?;
+        if attr_name != "wire" {
+            return Err(format!(
+                "Unknown attribute '#[{}]' at {}:{}; only '#[wire(\"...\")]' is supported on variants",
+                attr_name, attr_span.line, attr_span.col
+            ));
+        }
+        self.expect_kind(TokenKind::LParen)?;
+        let arg = self.peek().clone();
+        let literal = match arg.kind {
+            TokenKind::StringLit(val) => {
+                self.bump();
+                val
+            }
+            _ => {
+                return Err(format!(
+                    "Expected string literal inside variant #[wire(\"...\")] at {}:{}, found '{}'",
+                    arg.span.line, arg.span.col, arg.lexeme
+                ));
+            }
+        };
+        self.expect_kind(TokenKind::RParen)?;
+        self.expect_kind(TokenKind::RBracket)?;
+        Ok((literal, hash.span))
+    }
+
+    fn parse_type_union_variant(&mut self) -> Result<TypeUnionVariant, String> {
+        let mut wire_name: Option<String> = None;
+        while self.peek().kind == TokenKind::Hash {
+            let (lit, attr_span) = self.parse_variant_wire_attr()?;
+            if wire_name.is_some() {
+                return Err(format!(
+                    "Duplicate #[wire(...)] attribute on variant at {}:{}",
+                    attr_span.line, attr_span.col
+                ));
+            }
+            wire_name = Some(lit);
+        }
+        let (name, span) = self.expect_ident()?;
+        Ok(TypeUnionVariant {
+            name,
+            wire_name,
+            span,
+        })
     }
 
     fn parse_use(&mut self) -> Result<UseDecl, String> {
@@ -198,34 +310,46 @@ impl Parser {
         Ok(fields)
     }
 
-    fn parse_type_or_alias(&mut self) -> Result<Item, String> {
+    fn parse_type_or_alias(&mut self, wire_attr: Option<(WireCase, Span)>) -> Result<Item, String> {
         let span = self.expect_kw("type")?;
         let (name, _) = self.expect_ident()?;
         if self.peek().kind == TokenKind::Eq {
             self.bump();
-            if matches!(self.peek().kind, TokenKind::Ident(_))
-                && self.peek_n(1).kind == TokenKind::Pipe
-            {
+            let is_union = self.peek().kind == TokenKind::Hash
+                || (matches!(self.peek().kind, TokenKind::Ident(_))
+                    && self.peek_n(1).kind == TokenKind::Pipe);
+            if is_union {
                 let mut variants = Vec::new();
-                let (first, _) = self.expect_ident()?;
-                variants.push(first);
+                variants.push(self.parse_type_union_variant()?);
                 while self.peek().kind == TokenKind::Pipe {
                     self.bump();
-                    let (v, _) = self.expect_ident()?;
-                    variants.push(v);
+                    variants.push(self.parse_type_union_variant()?);
                 }
                 self.expect_kind(TokenKind::Semi)?;
                 Ok(Item::TypeUnion(TypeUnionDef {
                     name,
+                    wire_case: wire_attr.map(|(wc, _)| wc),
                     variants,
                     span,
                 }))
             } else {
+                if let Some((_, attr_span)) = wire_attr {
+                    return Err(format!(
+                        "#[wire(...)] at {}:{} is only supported on closed value enums (`type Name = A | B;`), not on type alias '{}'",
+                        attr_span.line, attr_span.col, name
+                    ));
+                }
                 let target = self.parse_type_expr()?;
                 self.expect_kind(TokenKind::Semi)?;
                 Ok(Item::TypeAlias(TypeAliasDef { name, target, span }))
             }
         } else {
+            if let Some((_, attr_span)) = wire_attr {
+                return Err(format!(
+                    "#[wire(...)] at {}:{} is only supported on closed value enums (`type Name = A | B;`), not on struct type '{}'",
+                    attr_span.line, attr_span.col, name
+                ));
+            }
             let fields = self.parse_fields_braced()?;
             Ok(Item::Type(TypeDef { name, fields, span }))
         }
@@ -250,25 +374,17 @@ impl Parser {
         let mut variants = Vec::new();
         let mut wildcards = Vec::new();
         while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
-            if self.peek().kind == TokenKind::Star {
+            if self.peek().kind == TokenKind::Hash {
+                let tok = self.peek();
+                return Err(format!(
+                    "#[wire(...)] at {}:{} is only supported on closed value enums (`type Name = A | B;`), not on state machine enum '{}'",
+                    tok.span.line, tok.span.col, name
+                ));
+            } else if self.peek().kind == TokenKind::Star {
                 self.bump();
                 while self.peek().kind == TokenKind::Arrow {
                     let arrow = self.bump();
-                    let (target, _) = self.expect_ident()?;
-                    self.expect_kw("on")?;
-                    let (event, _) = self.expect_ident()?;
-                    let guard = if self.is_ident("when") {
-                        self.bump();
-                        Some(self.read_expr_until_transition_boundary())
-                    } else {
-                        None
-                    };
-                    wildcards.push(Transition {
-                        target,
-                        event,
-                        guard,
-                        span: arrow.span,
-                    });
+                    wildcards.push(self.parse_transition(arrow.span)?);
                 }
             } else {
                 variants.push(self.parse_variant()?);
@@ -321,21 +437,7 @@ impl Parser {
                 terminal = true;
                 continue;
             }
-            let (target, _) = self.expect_ident()?;
-            self.expect_kw("on")?;
-            let (event, _) = self.expect_ident()?;
-            let guard = if self.is_ident("when") {
-                self.bump();
-                Some(self.read_expr_until_transition_boundary())
-            } else {
-                None
-            };
-            transitions.push(Transition {
-                target,
-                event,
-                guard,
-                span: arrow.span,
-            });
+            transitions.push(self.parse_transition(arrow.span)?);
         }
 
         Ok(VariantDef {
@@ -345,6 +447,192 @@ impl Parser {
             transitions,
             span,
         })
+    }
+
+    fn parse_transition(&mut self, arrow_span: Span) -> Result<Transition, String> {
+        let (target, _) = self.expect_ident()?;
+        let (field_updates, spread_prev) = if self.peek().kind == TokenKind::LBrace {
+            let next1 = &self.peek_n(1).kind;
+            let next2 = &self.peek_n(2).kind;
+            if *next1 == TokenKind::DotDot
+                || (matches!(next1, TokenKind::Ident(_)) && *next2 == TokenKind::Eq)
+            {
+                self.parse_field_updates_braced()?
+            } else if *next1 == TokenKind::RBrace {
+                self.bump();
+                self.bump();
+                (Vec::new(), false)
+            } else if matches!(next1, TokenKind::Ident(_)) && *next2 == TokenKind::Colon {
+                let _classic_fields = self.parse_fields_braced()?;
+                (Vec::new(), false)
+            } else {
+                let tok = self.peek_n(1);
+                return Err(format!(
+                    "Expected `field = expr`, `..`, or `field: Type` inside transition target block at {}:{}, found '{}'",
+                    tok.span.line, tok.span.col, tok.lexeme
+                ));
+            }
+        } else {
+            (Vec::new(), false)
+        };
+        self.expect_kw("on")?;
+        let (event, _) = self.expect_ident()?;
+        let event_params = if self.peek().kind == TokenKind::LParen {
+            self.parse_event_params()?
+        } else {
+            Vec::new()
+        };
+        let guard = if self.is_ident("when") {
+            self.bump();
+            Some(self.read_expr_until_transition_boundary())
+        } else {
+            None
+        };
+        Ok(Transition {
+            target,
+            event,
+            event_params,
+            field_updates,
+            spread_prev,
+            guard,
+            span: arrow_span,
+        })
+    }
+
+    fn parse_event_params(&mut self) -> Result<Vec<EventParam>, String> {
+        self.expect_kind(TokenKind::LParen)?;
+        let mut params = Vec::new();
+        while self.peek().kind != TokenKind::RParen && !self.at_eof() {
+            let (name, span) = self.expect_ident()?;
+            self.expect_kind(TokenKind::Colon)?;
+            let ty = self.parse_type_expr()?;
+            params.push(EventParam { name, ty, span });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            }
+        }
+        self.expect_kind(TokenKind::RParen)?;
+        Ok(params)
+    }
+
+    fn parse_field_updates_braced(&mut self) -> Result<(Vec<FieldUpdate>, bool), String> {
+        self.expect_kind(TokenKind::LBrace)?;
+        let mut updates = Vec::new();
+        let mut spread_prev = false;
+        while self.peek().kind != TokenKind::RBrace && !self.at_eof() {
+            if self.peek().kind == TokenKind::DotDot {
+                let dotdot = self.bump();
+                if self.is_ident("prev") {
+                    self.bump();
+                }
+                if spread_prev {
+                    return Err(format!(
+                        "Duplicate `..` spread in field update block at {}:{}",
+                        dotdot.span.line, dotdot.span.col
+                    ));
+                }
+                spread_prev = true;
+                if self.peek().kind == TokenKind::Comma {
+                    self.bump();
+                }
+                continue;
+            }
+            let (field, span) = self.expect_ident()?;
+            self.expect_kind(TokenKind::Eq)?;
+            let expr = self.read_expr_until_field_update_boundary();
+            if expr.trim().is_empty() {
+                return Err(format!(
+                    "Empty field update expression for '{}' at {}:{}",
+                    field, span.line, span.col
+                ));
+            }
+            updates.push(FieldUpdate { field, expr, span });
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            }
+        }
+        self.expect_kind(TokenKind::RBrace)?;
+        Ok((updates, spread_prev))
+    }
+
+    fn read_expr_until_field_update_boundary(&mut self) -> String {
+        let mut parts = Vec::new();
+        let mut paren_depth: usize = 0;
+        let mut brace_depth: usize = 0;
+        let mut bracket_depth: usize = 0;
+        while !self.at_eof() {
+            if paren_depth == 0
+                && brace_depth == 0
+                && bracket_depth == 0
+                && matches!(self.peek().kind, TokenKind::Comma | TokenKind::RBrace)
+            {
+                break;
+            }
+            let tok = self.bump();
+            match tok.kind {
+                TokenKind::LParen => paren_depth += 1,
+                TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+                TokenKind::LBrace => brace_depth += 1,
+                TokenKind::RBrace => brace_depth = brace_depth.saturating_sub(1),
+                TokenKind::LBracket => bracket_depth += 1,
+                TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+                _ => {}
+            }
+            parts.push(tok.lexeme);
+        }
+        format_expr_tokens(&parts)
+    }
+
+    fn parse_call_args(&mut self) -> Result<Vec<String>, String> {
+        self.expect_kind(TokenKind::LParen)?;
+        let mut args = Vec::new();
+        while self.peek().kind != TokenKind::RParen && !self.at_eof() {
+            let arg_span = self.peek().span.clone();
+            let expr = self.read_expr_until_arg_boundary();
+            if expr.trim().is_empty() {
+                return Err(format!(
+                    "Empty event argument expression at {}:{}",
+                    arg_span.line, arg_span.col
+                ));
+            }
+            args.push(expr);
+            if self.peek().kind == TokenKind::Comma {
+                self.bump();
+            }
+        }
+        self.expect_kind(TokenKind::RParen)?;
+        Ok(args)
+    }
+
+    fn read_expr_until_arg_boundary(&mut self) -> String {
+        let mut parts = Vec::new();
+        let mut paren_depth: usize = 0;
+        let mut brace_depth: usize = 0;
+        let mut bracket_depth: usize = 0;
+        while !self.at_eof() {
+            if paren_depth == 0
+                && brace_depth == 0
+                && bracket_depth == 0
+                && matches!(
+                    self.peek().kind,
+                    TokenKind::Comma | TokenKind::RParen | TokenKind::Semi
+                )
+            {
+                break;
+            }
+            let tok = self.bump();
+            match tok.kind {
+                TokenKind::LParen => paren_depth += 1,
+                TokenKind::RParen => paren_depth = paren_depth.saturating_sub(1),
+                TokenKind::LBrace => brace_depth += 1,
+                TokenKind::RBrace => brace_depth = brace_depth.saturating_sub(1),
+                TokenKind::LBracket => bracket_depth += 1,
+                TokenKind::RBracket => bracket_depth = bracket_depth.saturating_sub(1),
+                _ => {}
+            }
+            parts.push(tok.lexeme);
+        }
+        format_expr_tokens(&parts)
     }
 
     fn read_expr_until_transition_boundary(&mut self) -> String {
@@ -422,6 +710,11 @@ impl Parser {
     fn parse_atomic(&mut self) -> Result<AtomicAction, String> {
         let span = self.expect_kw("atomic")?;
         let (name, _) = self.expect_ident()?;
+        let params = if self.peek().kind == TokenKind::LParen {
+            self.parse_event_params()?
+        } else {
+            Vec::new()
+        };
         self.expect_kind(TokenKind::LBrace)?;
         let mut requires = Vec::new();
         let mut steps = Vec::new();
@@ -451,18 +744,25 @@ impl Parser {
             let (to, _) = self.expect_ident()?;
             self.expect_kw("on")?;
             let (event, _) = self.expect_ident()?;
+            let event_args = if self.peek().kind == TokenKind::LParen {
+                self.parse_call_args()?
+            } else {
+                Vec::new()
+            };
             self.expect_kind(TokenKind::Semi)?;
             steps.push(AtomicStep {
                 field,
                 from,
                 to,
                 event,
+                event_args,
                 span: sspan,
             });
         }
         self.expect_kind(TokenKind::RBrace)?;
         Ok(AtomicAction {
             name,
+            params,
             requires,
             steps,
             span,
@@ -631,6 +931,8 @@ fn format_expr_tokens(parts: &[String]) -> String {
             let prev = parts[idx - 1].as_str();
             let no_space = prev == "."
                 || tok == "."
+                || prev == "::"
+                || tok == "::"
                 || prev == "("
                 || tok == ")"
                 || (tok == "(" && prev.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'))

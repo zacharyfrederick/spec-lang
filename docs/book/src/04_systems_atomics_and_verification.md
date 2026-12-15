@@ -157,6 +157,27 @@ system SafetyInterlock {
 - **Generated Rust / Python:** Evaluates every `require` clause at the very top of the generated method (before cloning or mutating any field) and returns `Err(TransitionError::GuardFailed("<expr>"))` in Rust (or raises `TransitionError("GuardFailed: <expr>")` in Python) if any precondition fails.
 - **`specc inspect --json`:** Exposes `"requires": [...]` alongside `"steps": [...]` (with `"from": "*"` for wildcard steps) on every `atomic` entry.
 
+### Parameterized `atomic` Blocks (`atomic Name(args)`)
+
+When a machine inside a `system` uses computed transitions (`on Event(args)` + `-> Target { field = expr, .. }`), declare parameters directly on the `atomic` block and forward them into steps ([`examples/wiki_draft.spec`](https://github.com/zacharyfrederick/spec-lang/blob/main/examples/wiki_draft.spec)):
+
+```rust
+system WikiWorkspace {
+    draft: WikiDraft = Idle,
+    sync: SyncState = Clean,
+
+    atomic EditWikiBody(new_body: String) {
+        require sync != Syncing;
+        draft: Editing -> Editing on EditBody(new_body);
+        sync: * -> Dirty on MarkDirty;
+    }
+}
+```
+
+- **`specc check`** validates parameter uniqueness, argument arity against the target event's `event_params`, and identifier resolution (atomic parameters or system fields).
+- **`specc verify`** model-checks control-state edges (`From -> To on Event`) identically to classic `atomic` blocks.
+- **Generated Rust / `--reactive leptos` / Python:** Computed steps do **not** require a `next_<field>` argument—`EditWikiBody` compiles to `ws.edit_wiki_body(new_body)?` (and `store.edit_wiki_body(new_body)?` under `--reactive leptos`), preserving full all-or-nothing rollback if any guard, step, or system invariant fails. Mixed `atomic` blocks that combine computed steps with classic payload steps accept the atomic parameters followed only by `next_<field>` for classic payload steps.
+
 ### Verifier Diagnostics (Skipped Systems & Warnings)
 
 `specc verify` also surfaces structural hygiene issues without hiding silent gaps:

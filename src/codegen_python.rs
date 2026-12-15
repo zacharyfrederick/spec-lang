@@ -340,10 +340,31 @@ fn extract_balanced_braces(chars: &[char], open_idx: usize) -> Option<(String, u
     None
 }
 
+fn escape_py_str(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\0' => out.push_str("\\0"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
 fn emit_py_type_union(out: &mut String, tu: &TypeUnionDef) {
     writeln!(out, "class {}(str, Enum):", tu.name).unwrap();
     for v in &tu.variants {
-        writeln!(out, "    {} = \"{}\"", v, v).unwrap();
+        let wire = if tu.has_wire_codec() {
+            tu.resolved_wire_name(v)
+        } else {
+            v.name.clone()
+        };
+        writeln!(out, "    {} = \"{}\"", v.name, escape_py_str(&wire)).unwrap();
     }
     writeln!(out).unwrap();
 }
@@ -381,11 +402,20 @@ fn emit_py_enum(out: &mut String, e: &EnumDef, invariants: &[&InvariantClause]) 
     }
     writeln!(out).unwrap();
 
+    let has_computed = py_enum_has_computed_transitions(e);
+    let base_cls = format!("_{}Base", e.name);
+    let snake = to_snake_case(&e.name);
+
+    if has_computed {
+        emit_py_computed_base_class(out, e, invariants, &events, &base_cls, &snake);
+    }
+
     // Variant dataclasses
-    let generic_base = if e.type_params.is_empty() {
-        String::new()
-    } else {
-        format!("(Generic[{}])", e.type_params.join(", "))
+    let generic_base = match (has_computed, e.type_params.is_empty()) {
+        (false, true) => String::new(),
+        (false, false) => format!("(Generic[{}])", e.type_params.join(", ")),
+        (true, true) => format!("({})", base_cls),
+        (true, false) => format!("({}, Generic[{}])", base_cls, e.type_params.join(", ")),
     };
     let mut union_members = Vec::new();
     for v in &e.variants {
@@ -411,7 +441,6 @@ fn emit_py_enum(out: &mut String, e: &EnumDef, invariants: &[&InvariantClause]) 
     writeln!(out).unwrap();
 
     // state_name helper
-    let snake = to_snake_case(&e.name);
     writeln!(out, "def {}_state_name(state: {}) -> str:", snake, e.name).unwrap();
     writeln!(out, "    match state:").unwrap();
     for v in &e.variants {
@@ -449,10 +478,17 @@ fn emit_py_enum(out: &mut String, e: &EnumDef, invariants: &[&InvariantClause]) 
     let mut grouped: BTreeMap<(String, String, String), Vec<Option<String>>> = BTreeMap::new();
     for v in &e.variants {
         for t in &v.transitions {
+            let effective_guard = t.guard.as_ref().and_then(|g| {
+                if py_guard_uses_event_param(g, &t.event_params) {
+                    None
+                } else {
+                    Some(g.clone())
+                }
+            });
             grouped
                 .entry((v.name.clone(), t.event.clone(), t.target.clone()))
                 .or_default()
-                .push(t.guard.clone());
+                .push(effective_guard);
         }
     }
 
@@ -549,6 +585,456 @@ fn emit_py_enum(out: &mut String, e: &EnumDef, invariants: &[&InvariantClause]) 
     writeln!(out).unwrap();
 }
 
+fn py_enum_has_computed_transitions(e: &EnumDef) -> bool {
+    e.variants
+        .iter()
+        .any(|v| v.transitions.iter().any(Transition::is_computed))
+}
+
+fn py_event_is_computed_method(e: &EnumDef, event_name: &str) -> bool {
+    if !py_enum_has_computed_transitions(e) {
+        return false;
+    }
+    let mut found = false;
+    for v in &e.variants {
+        for t in &v.transitions {
+            if t.event == event_name {
+                found = true;
+                let target_is_unit = e
+                    .variants
+                    .iter()
+                    .find(|tv| tv.name == t.target)
+                    .is_some_and(|tv| tv.fields.is_empty());
+                if !t.is_computed() && !target_is_unit {
+                    return false;
+                }
+            }
+        }
+    }
+    found
+}
+
+fn py_guard_uses_event_param(guard: &str, event_params: &[EventParam]) -> bool {
+    if event_params.is_empty() {
+        return false;
+    }
+    let param_names: HashSet<&str> = event_params.iter().map(|p| p.name.as_str()).collect();
+    let chars: Vec<char> = guard.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            i += 1;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
+            if !prev_is_dot && !prev_is_path {
+                let ident: String = chars[start..i].iter().collect();
+                if param_names.contains(ident.as_str()) {
+                    return true;
+                }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+fn rewrite_py_computed_expr(
+    expr: &str,
+    from_fields: &[Field],
+    param_map: &HashMap<&str, &str>,
+) -> String {
+    let mut out = String::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            out.push(chars[i]);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                    out.push(chars[i]);
+                    i += 1;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
+            let next_is_dot = i < chars.len() && chars[i] == '.';
+            let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
+            let next_is_call = chars[i..]
+                .iter()
+                .find(|c| !c.is_whitespace())
+                .copied()
+                == Some('(');
+
+            if !prev_is_dot && !prev_is_path && ident == "prev" && next_is_dot {
+                i += 1;
+                let fstart = i;
+                while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                    i += 1;
+                }
+                let fname: String = chars[fstart..i].iter().collect();
+                write!(out, "self.{}", fname).unwrap();
+            } else if !prev_is_dot && !prev_is_path && !next_is_path && !next_is_call {
+                if let Some(&canon) = param_map.get(ident.as_str()) {
+                    out.push_str(canon);
+                } else if from_fields.iter().any(|f| f.name == ident) {
+                    write!(out, "self.{}", ident).unwrap();
+                } else {
+                    out.push_str(&ident);
+                }
+            } else {
+                out.push_str(&ident);
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    rewrite_py_pure_expr(&out)
+}
+
+fn emit_py_computed_base_class(
+    out: &mut String,
+    e: &EnumDef,
+    invariants: &[&InvariantClause],
+    events: &BTreeSet<String>,
+    base_cls: &str,
+    snake: &str,
+) {
+    writeln!(out, "class {}:", base_cls).unwrap();
+    writeln!(out, "    __slots__ = ()").unwrap();
+    writeln!(out).unwrap();
+
+    for ev_name in events {
+        if !py_event_is_computed_method(e, ev_name) {
+            continue;
+        }
+        let mut by_from: Vec<(&VariantDef, Vec<&Transition>)> = Vec::new();
+        let mut canonical_params: Option<&[EventParam]> = None;
+        let mut distinct_targets: BTreeSet<&str> = BTreeSet::new();
+
+        for v in &e.variants {
+            let matching: Vec<&Transition> = v
+                .transitions
+                .iter()
+                .filter(|t| t.event == *ev_name)
+                .collect();
+            if !matching.is_empty() {
+                if canonical_params.is_none() {
+                    canonical_params = Some(matching[0].event_params.as_slice());
+                }
+                for t in &matching {
+                    distinct_targets.insert(t.target.as_str());
+                }
+                by_from.push((v, matching));
+            }
+        }
+        let canonical_params = canonical_params.unwrap_or(&[]);
+        let fn_name = to_snake_case(ev_name);
+        let invalid_to = if distinct_targets.len() == 1 {
+            *distinct_targets.iter().next().unwrap()
+        } else {
+            "*"
+        };
+
+        if canonical_params.is_empty() {
+            writeln!(out, "    def {}(self) -> {}:", fn_name, e.name).unwrap();
+        } else {
+            let params_str: Vec<String> = canonical_params
+                .iter()
+                .map(|p| format!("{}: {}", p.name, map_py_type(&p.ty)))
+                .collect();
+            writeln!(
+                out,
+                "    def {}(self, {}) -> {}:",
+                fn_name,
+                params_str.join(", "),
+                e.name
+            )
+            .unwrap();
+        }
+
+        writeln!(out, "        match self:").unwrap();
+        for (from_var, trs) in &by_from {
+            writeln!(out, "            case {}{}():", e.name, from_var.name).unwrap();
+            if trs.len() == 1 {
+                let t = trs[0];
+                let param_map: HashMap<&str, &str> = t
+                    .event_params
+                    .iter()
+                    .zip(canonical_params.iter())
+                    .map(|(tp, cp)| (tp.name.as_str(), cp.name.as_str()))
+                    .collect();
+                if let Some(guard) = &t.guard {
+                    let cond = rewrite_py_computed_expr(guard, &from_var.fields, &param_map);
+                    let escaped = escape_py_str(guard);
+                    writeln!(
+                        out,
+                        "                if not ({}): raise TransitionError(\"GuardFailed: {}\")",
+                        cond, escaped
+                    )
+                    .unwrap();
+                }
+                emit_py_computed_arm_body(
+                    out,
+                    "                ",
+                    e,
+                    from_var,
+                    t,
+                    &param_map,
+                    invariants,
+                );
+            } else {
+                let guarded: Vec<&Transition> =
+                    trs.iter().copied().filter(|t| t.guard.is_some()).collect();
+                let unguarded: Vec<&Transition> =
+                    trs.iter().copied().filter(|t| t.guard.is_none()).collect();
+
+                for (idx, t) in guarded.iter().enumerate() {
+                    let param_map: HashMap<&str, &str> = t
+                        .event_params
+                        .iter()
+                        .zip(canonical_params.iter())
+                        .map(|(tp, cp)| (tp.name.as_str(), cp.name.as_str()))
+                        .collect();
+                    let guard = t.guard.as_deref().unwrap();
+                    let cond = rewrite_py_computed_expr(guard, &from_var.fields, &param_map);
+                    let kw = if idx == 0 { "if" } else { "elif" };
+                    writeln!(out, "                {} ({}):", kw, cond).unwrap();
+                    emit_py_computed_arm_body(
+                        out,
+                        "                    ",
+                        e,
+                        from_var,
+                        t,
+                        &param_map,
+                        invariants,
+                    );
+                }
+
+                if let Some(t) = unguarded.first() {
+                    let param_map: HashMap<&str, &str> = t
+                        .event_params
+                        .iter()
+                        .zip(canonical_params.iter())
+                        .map(|(tp, cp)| (tp.name.as_str(), cp.name.as_str()))
+                        .collect();
+                    writeln!(out, "                else:").unwrap();
+                    emit_py_computed_arm_body(
+                        out,
+                        "                    ",
+                        e,
+                        from_var,
+                        t,
+                        &param_map,
+                        invariants,
+                    );
+                } else {
+                    let raw_guards: Vec<&str> = guarded
+                        .iter()
+                        .filter_map(|t| t.guard.as_deref())
+                        .collect();
+                    let combined = escape_py_str(&raw_guards.join(" || "));
+                    writeln!(out, "                else:").unwrap();
+                    writeln!(
+                        out,
+                        "                    raise TransitionError(\"GuardFailed: {}\")",
+                        combined
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        writeln!(out, "            case _:").unwrap();
+        writeln!(
+            out,
+            "                raise TransitionError(f\"InvalidTransition: {{{}_state_name(self)}} --{}--> {}\")",
+            snake,
+            escape_py_str(ev_name),
+            escape_py_str(invalid_to)
+        )
+        .unwrap();
+        writeln!(out).unwrap();
+    }
+}
+
+fn emit_py_computed_arm_body(
+    out: &mut String,
+    indent: &str,
+    e: &EnumDef,
+    from_var: &VariantDef,
+    t: &Transition,
+    param_map: &HashMap<&str, &str>,
+    invariants: &[&InvariantClause],
+) {
+    let to_var = e.variants.iter().find(|v| v.name == t.target).unwrap();
+    if to_var.fields.is_empty() {
+        writeln!(out, "{indent}next_state = {}{}()", e.name, to_var.name).unwrap();
+    } else {
+        let mut field_args = Vec::new();
+        for tf in &to_var.fields {
+            if let Some(upd) = t.field_updates.iter().find(|u| u.field == tf.name) {
+                let rhs = rewrite_py_computed_expr(&upd.expr, &from_var.fields, param_map);
+                field_args.push(format!("{}={}", tf.name, rhs));
+            } else {
+                field_args.push(format!("{}=self.{}", tf.name, tf.name));
+            }
+        }
+        writeln!(
+            out,
+            "{indent}next_state = {}{}({})",
+            e.name,
+            to_var.name,
+            field_args.join(", ")
+        )
+        .unwrap();
+    }
+
+    for clause in invariants {
+        if let InvariantClause::State { state, exprs, .. } = clause
+            && state == &to_var.name
+        {
+            for expr in exprs {
+                let rewritten = rewrite_py_state_expr(expr, &to_var.fields, "next_state.");
+                let escaped = escape_py_str(expr);
+                writeln!(
+                    out,
+                    "{indent}if not ({}): raise TransitionError(\"InvariantViolation: {}\")",
+                    rewritten, escaped
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    let mut had_trans = false;
+    for clause in invariants {
+        if let InvariantClause::Transition {
+            from,
+            to,
+            event,
+            exprs,
+            ..
+        } = clause
+            && from == &from_var.name
+            && to == &to_var.name
+            && event.as_deref().is_none_or(|ev| ev == t.event)
+        {
+            if !had_trans {
+                writeln!(out, "{indent}prev = self").unwrap();
+                writeln!(out, "{indent}next = next_state").unwrap();
+                had_trans = true;
+            }
+            for expr in exprs {
+                let rewritten = to_py_bool_ops(&expr.replace("::", "."));
+                let escaped = escape_py_str(expr);
+                writeln!(
+                    out,
+                    "{indent}if not ({}): raise TransitionError(\"InvariantViolation: {}\")",
+                    rewritten, escaped
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    writeln!(out, "{indent}return next_state").unwrap();
+}
+
+fn rewrite_py_atomic_arg_expr(expr: &str, s: &SystemDef, atomic_params: &[EventParam]) -> String {
+    let param_names: HashSet<&str> = atomic_params.iter().map(|p| p.name.as_str()).collect();
+    let field_names: HashSet<&str> = s.fields.iter().map(|f| f.name.as_str()).collect();
+    let mut out = String::new();
+    let chars: Vec<char> = expr.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '"' {
+            out.push(chars[i]);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 1;
+                    out.push(chars[i]);
+                    i += 1;
+                    continue;
+                }
+                if chars[i] == '"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if chars[i].is_ascii_alphabetic() || chars[i] == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let ident: String = chars[start..i].iter().collect();
+            let prev_is_dot = start > 0 && chars[start - 1] == '.';
+            let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
+            let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
+            let next_is_call = chars[i..]
+                .iter()
+                .find(|c| !c.is_whitespace())
+                .copied()
+                == Some('(');
+            if !prev_is_dot && !prev_is_path && !next_is_path && !next_is_call {
+                if param_names.contains(ident.as_str()) {
+                    out.push_str(&ident);
+                } else if field_names.contains(ident.as_str()) {
+                    write!(out, "candidate.{}", ident).unwrap();
+                } else {
+                    out.push_str(&ident);
+                }
+            } else {
+                out.push_str(&ident);
+            }
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    rewrite_py_pure_expr(&out)
+}
+
 fn emit_py_system(
     out: &mut String,
     s: &SystemDef,
@@ -580,7 +1066,7 @@ fn emit_py_system(
         let is_union_initial = f.initial.as_ref().is_some_and(|init_name| {
             type_unions
                 .get(base_ty)
-                .is_some_and(|tu| tu.variants.iter().any(|v| v == init_name))
+                .is_some_and(|tu| tu.variants.iter().any(|v| &v.name == init_name))
         });
 
         if is_unit_enum_initial {
@@ -637,15 +1123,20 @@ fn emit_py_system(
     for atomic in &s.atomics {
         let fn_name = to_snake_case(&atomic.name);
         let mut extra_params = Vec::new();
+        for p in &atomic.params {
+            extra_params.push(format!("{}: {}", p.name, map_py_type(&p.ty)));
+        }
         for step in &atomic.steps {
             let field = s.fields.iter().find(|f| f.name == step.field).unwrap();
             let resolved_ty = resolve_py_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
-            let is_unit_target = enum_map
-                .get(base_ty)
+            let en_opt = enum_map.get(base_ty).copied();
+            let is_computed =
+                en_opt.is_some_and(|en| py_event_is_computed_method(en, &step.event));
+            let is_unit_target = en_opt
                 .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
                 .is_some_and(|v| v.fields.is_empty());
-            if !is_unit_target {
+            if !is_computed && !is_unit_target {
                 extra_params.push(format!("next_{}: {}", step.field, map_py_type(&field.ty)));
             }
         }
@@ -677,15 +1168,107 @@ fn emit_py_system(
             let resolved_ty = resolve_py_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_snake = to_snake_case(base_ty);
-            let target_variant = enum_map
-                .get(base_ty)
-                .and_then(|e| e.variants.iter().find(|v| v.name == step.to));
+            let en_opt = enum_map.get(base_ty).copied();
+            let is_computed =
+                en_opt.is_some_and(|en| py_event_is_computed_method(en, &step.event));
+            let target_variant =
+                en_opt.and_then(|e| e.variants.iter().find(|v| v.name == step.to));
             let is_unit_target = target_variant.is_some_and(|v| v.fields.is_empty());
             let target_has_self_loop = target_variant.is_some_and(|v| {
                 v.transitions
                     .iter()
                     .any(|t| t.target == step.to && t.event == step.event)
             });
+
+            if is_computed {
+                let ev_method = to_snake_case(&step.event);
+                let call_args: Vec<String> = step
+                    .event_args
+                    .iter()
+                    .map(|a| rewrite_py_atomic_arg_expr(a, s, &atomic.params))
+                    .collect();
+                let args_joined = call_args.join(", ");
+                if step.is_wildcard() {
+                    if target_has_self_loop {
+                        writeln!(
+                            out,
+                            "        candidate.{} = candidate.{}.{}({})",
+                            step.field, step.field, ev_method, args_joined
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "        if {}_state_name(candidate.{}) != \"{}\":",
+                            en_snake, step.field, step.to
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "            raise TransitionError(f\"InvalidTransition: {{{}_state_name(self.{})}} --{}--> {{{}_state_name(candidate.{})}}\")",
+                            en_snake, step.field, step.event, en_snake, step.field
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(
+                            out,
+                            "        if {}_state_name(candidate.{}) != \"{}\":",
+                            en_snake, step.field, step.to
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "            candidate.{} = candidate.{}.{}({})",
+                            step.field, step.field, ev_method, args_joined
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "            if {}_state_name(candidate.{}) != \"{}\":",
+                            en_snake, step.field, step.to
+                        )
+                        .unwrap();
+                        writeln!(
+                            out,
+                            "                raise TransitionError(f\"InvalidTransition: {{{}_state_name(self.{})}} --{}--> {{{}_state_name(candidate.{})}}\")",
+                            en_snake, step.field, step.event, en_snake, step.field
+                        )
+                        .unwrap();
+                    }
+                } else {
+                    writeln!(
+                        out,
+                        "        if {}_state_name(candidate.{}) != \"{}\":",
+                        en_snake, step.field, step.from
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "            raise TransitionError(f\"InvalidTransition: {{{}_state_name(candidate.{})}} --{}--> {}\")",
+                        en_snake, step.field, step.event, step.to
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "        candidate.{} = candidate.{}.{}({})",
+                        step.field, step.field, ev_method, args_joined
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "        if {}_state_name(candidate.{}) != \"{}\":",
+                        en_snake, step.field, step.to
+                    )
+                    .unwrap();
+                    writeln!(
+                        out,
+                        "            raise TransitionError(f\"InvalidTransition: {{{}_state_name(self.{})}} --{}--> {{{}_state_name(candidate.{})}}\")",
+                        en_snake, step.field, step.event, en_snake, step.field
+                    )
+                    .unwrap();
+                }
+                continue;
+            }
+
             let next_expr = if is_unit_target {
                 format!("{}{}()", base_ty, step.to)
             } else {
@@ -940,7 +1523,7 @@ fn rewrite_py_system_expr(
         type_aliases,
         &[],
     );
-    to_py_bool_ops(&py_expr)
+    to_py_bool_ops(&py_expr.replace("::", "."))
 }
 
 fn py_iter_suffix(

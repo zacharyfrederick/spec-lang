@@ -41,6 +41,7 @@ pub fn compile_to_rust_with_options(
     opts: CodegenOptions,
 ) -> Result<String, Vec<String>> {
     let pkg = check_source(src)?;
+    codegen::validate_codegen_options(&pkg, &opts).map_err(|e| vec![e])?;
     Ok(codegen::generate_rust_package_with_options(&pkg, opts))
 }
 
@@ -53,6 +54,7 @@ pub fn compile_file_to_rust_with_options(
     opts: CodegenOptions,
 ) -> Result<String, Vec<String>> {
     let pkg = check_file(path)?;
+    codegen::validate_codegen_options(&pkg, &opts).map_err(|e| vec![e])?;
     Ok(codegen::generate_rust_package_with_options(&pkg, opts))
 }
 

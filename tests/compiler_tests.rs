@@ -3989,6 +3989,7 @@ system Door {
             serde: true,
             reactive: ReactiveTarget::Leptos,
             reactive_cfg: Some("leptos".to_string()),
+            ..Default::default()
         },
     )
     .expect("terminal.spec with serde + reactive leptos + cfg failed");
@@ -4012,6 +4013,7 @@ system Door {
             serde: false,
             reactive: ReactiveTarget::Leptos,
             reactive_cfg: Some("leptos".to_string()),
+            ..Default::default()
         },
     )
     .expect("terminal.spec with reactive leptos + cfg failed");
@@ -4952,6 +4954,1574 @@ mod mcp_server_e2e {
         py_check.status.success(),
         "Python mcp_server test failed:\n{}",
         String::from_utf8_lossy(&py_check.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn external_std_and_external_mod_parsing_validation_and_hashing() {
+    use spec_lang::codegen::{
+        generate_rust_std_modules, parse_external_mod_arg, validate_rust_module_path,
+    };
+    use spec_lang::hash::{compute_spec_hash, compute_spec_hash_with_external};
+    use std::collections::BTreeMap;
+
+    // Valid Rust module paths
+    assert_eq!(
+        validate_rust_module_path("crate::std_modules").unwrap(),
+        "crate::std_modules"
+    );
+    assert_eq!(
+        validate_rust_module_path("::shared_spec::std_modules").unwrap(),
+        "::shared_spec::std_modules"
+    );
+    assert_eq!(validate_rust_module_path("super::std_mod").unwrap(), "super::std_mod");
+
+    // Invalid Rust module paths
+    for bad in [
+        "",
+        "::",
+        "crate::",
+        "crate::::std",
+        "123bad",
+        "crate::foo-bar",
+        "crate::foo bar",
+        "crate/std",
+    ] {
+        assert!(
+            validate_rust_module_path(bad).is_err(),
+            "expected '{}' to be rejected",
+            bad
+        );
+    }
+
+    // Valid --external-mod arguments
+    assert_eq!(
+        parse_external_mod_arg("common=crate::gen_common").unwrap(),
+        ("common".to_string(), "crate::gen_common".to_string())
+    );
+    assert_eq!(
+        parse_external_mod_arg("sub::types=crate::shared::gen_types").unwrap(),
+        (
+            "sub::types".to_string(),
+            "crate::shared::gen_types".to_string()
+        )
+    );
+
+    // Invalid --external-mod arguments
+    for bad in [
+        "common",
+        "=crate::gen_common",
+        "common=",
+        "std=crate::std_modules",
+        "std::sync=crate::std_modules::std_sync",
+        "self=crate::gen_self",
+        "super=crate::gen_super",
+        "::common=crate::gen_common",
+        "bad-name=crate::gen_common",
+        "common=crate::bad-path",
+    ] {
+        assert!(
+            parse_external_mod_arg(bad).is_err(),
+            "expected '{}' to be rejected",
+            bad
+        );
+    }
+
+    // Hash backwards compatibility & drift detection
+    let pkg = check_source("use std::sync::VersionedCache;\nenum S { A -> B on Go, B -> ! }\n")
+        .expect("check");
+    let base_hash = compute_spec_hash(&pkg);
+    assert_eq!(
+        base_hash,
+        compute_spec_hash_with_external(&pkg, None, &BTreeMap::new())
+    );
+
+    let ext_std_hash =
+        compute_spec_hash_with_external(&pkg, Some("crate::std_modules"), &BTreeMap::new());
+    assert_ne!(base_hash, ext_std_hash);
+
+    let mut mods_a = BTreeMap::new();
+    mods_a.insert("common".to_string(), "crate::gen_common".to_string());
+    mods_a.insert("types".to_string(), "crate::gen_types".to_string());
+    let mut mods_b = BTreeMap::new();
+    mods_b.insert("types".to_string(), "crate::gen_types".to_string());
+    mods_b.insert("common".to_string(), "crate::gen_common".to_string());
+    assert_eq!(
+        compute_spec_hash_with_external(&pkg, Some("crate::std_modules"), &mods_a),
+        compute_spec_hash_with_external(&pkg, Some("crate::std_modules"), &mods_b),
+    );
+    assert_ne!(
+        ext_std_hash,
+        compute_spec_hash_with_external(&pkg, Some("crate::std_modules"), &mods_a)
+    );
+
+    // `generate_rust_std_modules` emits all 6 std modules and compiles standalone with `-D warnings`
+    let std_rs = generate_rust_std_modules(false);
+    for m in [
+        "pub mod std_resilience {",
+        "pub mod std_sync {",
+        "pub mod std_flow {",
+        "pub mod std_net {",
+        "pub mod std_ops {",
+        "pub mod std_ui {",
+    ] {
+        assert!(std_rs.contains(m), "missing '{}' in generated std bundle", m);
+    }
+    assert!(std_rs.contains("pub const STD_SERDE_ENABLED: bool = false;"));
+    assert!(std_rs.contains("pub fn can_transition_from("));
+    assert!(!std_rs.contains("serde::"));
+
+    let std_serde_rs = generate_rust_std_modules(true);
+    assert!(std_serde_rs.contains("pub const STD_SERDE_ENABLED: bool = true;"));
+    assert!(std_serde_rs.contains("serde::Serialize, serde::Deserialize"));
+    assert!(std_serde_rs.contains("pub enum TransitionError"));
+
+    let tmp = std::env::temp_dir().join("spec_lang_std_bundle_compile");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+    let rs_path = tmp.join("std_modules.rs");
+    let rlib_path = tmp.join("libstd_modules.rlib");
+    fs::write(&rs_path, &std_rs).unwrap();
+    let rustc = Command::new("rustc")
+        .args(["--edition=2024", "--crate-type=lib", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&rlib_path)
+        .output()
+        .unwrap();
+    assert!(
+        rustc.status.success(),
+        "rustc -D warnings failed on generate_rust_std_modules(false):\n{}",
+        String::from_utf8_lossy(&rustc.stderr)
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn wire_case_conversion_and_validation_diagnostics() {
+    use spec_lang::ast::WireCase;
+
+    // All 6 casing rules on multi-word, single-word, acronyms, and digits
+    assert_eq!(WireCase::SnakeCase.convert("PendingApproval"), "pending_approval");
+    assert_eq!(WireCase::KebabCase.convert("PendingApproval"), "pending-approval");
+    assert_eq!(WireCase::CamelCase.convert("PendingApproval"), "pendingApproval");
+    assert_eq!(WireCase::PascalCase.convert("PendingApproval"), "PendingApproval");
+    assert_eq!(WireCase::ScreamingSnake.convert("PendingApproval"), "PENDING_APPROVAL");
+    assert_eq!(WireCase::Lowercase.convert("PendingApproval"), "pendingapproval");
+
+    assert_eq!(WireCase::SnakeCase.convert("APIKey"), "api_key");
+    assert_eq!(WireCase::KebabCase.convert("APIKey"), "api-key");
+    assert_eq!(WireCase::CamelCase.convert("APIKey"), "apiKey");
+    assert_eq!(WireCase::PascalCase.convert("APIKey"), "APIKey");
+    assert_eq!(WireCase::ScreamingSnake.convert("APIKey"), "API_KEY");
+    assert_eq!(WireCase::Lowercase.convert("APIKey"), "apikey");
+
+    assert_eq!(WireCase::SnakeCase.convert("OAuthToken"), "o_auth_token");
+    assert_eq!(WireCase::SnakeCase.convert("Http2Client"), "http2_client");
+    assert_eq!(WireCase::CamelCase.convert("IOC"), "ioc");
+    assert_eq!(WireCase::PascalCase.convert("IOC"), "IOC");
+    assert_eq!(WireCase::ScreamingSnake.convert("Buy"), "BUY");
+
+    // Unknown wire casing name
+    let err = check_source("#[wire(bogus_case)]\ntype Side = Long | Short;\n").unwrap_err();
+    assert!(
+        err.iter().any(|e| e.contains("Unknown wire casing 'bogus_case'")),
+        "unexpected error: {:?}",
+        err
+    );
+
+    // Unknown attribute
+    let err = check_source("#[rename(snake_case)]\ntype Side = Long | Short;\n").unwrap_err();
+    assert!(
+        err.iter().any(|e| e.contains("Unknown attribute '#[rename]'")),
+        "unexpected error: {:?}",
+        err
+    );
+
+    // #[wire(...)] on non-value-enum items must fail cleanly
+    for (src, expected_substr) in [
+        ("#[wire(snake_case)]\ntype Foo { x: u64 }\n", "struct type 'Foo'"),
+        ("#[wire(snake_case)]\ntype Price = i64;\n", "type alias 'Price'"),
+        ("#[wire(snake_case)]\nenum S { A -> B on Go, B -> ! }\n", "not on 'enum'"),
+        ("#[wire(snake_case)]\nsystem App { x: u64 }\n", "not on 'system'"),
+        ("enum S { #[wire(\"a\")] A -> B on Go, B -> ! }\n", "state machine enum 'S'"),
+        ("#[wire(\"literal\")]\ntype Side = Long | Short;\n", "Expected wire casing identifier"),
+        ("type Side = #[wire(snake_case)] Long | Short;\n", "Expected string literal"),
+    ] {
+        let errs = check_source(src).expect_err(&format!("expected failure for:\n{}", src));
+        assert!(
+            errs.iter().any(|e| e.contains(expected_substr)),
+            "expected '{}' in {:?} for:\n{}",
+            expected_substr,
+            errs,
+            src
+        );
+    }
+
+    // Duplicate wire strings (explicit override collision & casing collision)
+    let dup_explicit = check_source(
+        "type Scope = #[wire(\"active\")] Active | #[wire(\"active\")] Live;\n",
+    )
+    .unwrap_err();
+    assert!(
+        dup_explicit
+            .iter()
+            .any(|e| e.contains("Duplicate wire format string 'active'")),
+        "unexpected error: {:?}",
+        dup_explicit
+    );
+
+    let dup_casing = check_source(
+        "#[wire(snake_case)]\ntype Status = FooBar | #[wire(\"foo_bar\")] AliasFooBar;\n",
+    )
+    .unwrap_err();
+    assert!(
+        dup_casing
+            .iter()
+            .any(|e| e.contains("Duplicate wire format string 'foo_bar'")),
+        "unexpected error: {:?}",
+        dup_casing
+    );
+
+    // Empty wire string rejected
+    let empty_wire = check_source("type Bad = #[wire(\"\")] Empty | NonEmpty;\n").unwrap_err();
+    assert!(
+        empty_wire.iter().any(|e| e.contains("must not be empty")),
+        "unexpected error: {:?}",
+        empty_wire
+    );
+}
+
+#[test]
+fn wire_enum_codecs_rust_python_serde_and_inspect_e2e() {
+    let spec = r#"
+type PlainRole = Admin | Guest;
+
+#[wire(snake_case)]
+type OrderStatus = PendingApproval | PartiallyFilled | #[wire("oauth_done")] OAuthDone;
+
+#[wire(kebab_case)]
+type RouteKind = PublicFeed | PrivateOrders;
+
+#[wire(camel_case)]
+type UiTheme = DarkMode | HighContrast;
+
+#[wire(pascal_case)]
+type TifCode = GoodTilCanceled | IOC;
+
+#[wire(screaming_snake)]
+type Severity = LowRisk | CriticalAlert;
+
+#[wire(lowercase)]
+type SideCode = BuySide | SellSide;
+
+type McpScope =
+    #[wire("market:read")] MarketRead
+  | #[wire("orders:execute")] OrdersExecute
+  | FallbackPlain;
+
+type Envelope {
+    status: OrderStatus,
+    scope: McpScope,
+    plain: PlainRole,
+}
+"#;
+
+    // 1. Verify default Rust codegen leaves unannotated `PlainRole` untouched
+    let mut rs = compile_to_rust(spec).expect("compile wire spec");
+    assert!(!rs.contains("impl PlainRole"));
+    assert!(!rs.contains("for PlainRole"));
+    assert!(!rs.contains("#[serde("));
+
+    // 2. Verify --serde emits #[serde(rename = "...")] ONLY on wire-annotated enums
+    let serde_rs = compile_to_rust_with_options(
+        spec,
+        CodegenOptions {
+            serde: true,
+            ..Default::default()
+        },
+    )
+    .expect("compile wire spec --serde");
+    assert!(serde_rs.contains("#[serde(rename = \"pending_approval\")]\n    PendingApproval,"));
+    assert!(serde_rs.contains("#[serde(rename = \"oauth_done\")]\n    OAuthDone,"));
+    assert!(serde_rs.contains("#[serde(rename = \"market:read\")]\n    MarketRead,"));
+    assert!(serde_rs.contains("#[serde(rename = \"FallbackPlain\")]\n    FallbackPlain,"));
+    assert!(serde_rs.contains("#[serde(rename = \"public-feed\")]\n    PublicFeed,"));
+    assert!(serde_rs.contains("#[serde(rename = \"darkMode\")]\n    DarkMode,"));
+    assert!(serde_rs.contains("#[serde(rename = \"IOC\")]\n    IOC,"));
+    assert!(serde_rs.contains("#[serde(rename = \"CRITICAL_ALERT\")]\n    CriticalAlert,"));
+    assert!(serde_rs.contains("#[serde(rename = \"buyside\")]\n    BuySide,"));
+    // Unannotated PlainRole has no rename attrs
+    assert!(serde_rs.contains("pub enum PlainRole {\n    Admin,\n    Guest,\n}"));
+
+    // 3. Compile & run Rust E2E tests under `-D warnings`
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod wire_codec_e2e_tests {
+    use super::*;
+    use core::str::FromStr;
+
+    #[test]
+    fn wire_codecs_roundtrip_all_casings_and_overrides() {
+        assert_eq!(OrderStatus::ALL.len(), 3);
+        assert_eq!(OrderStatus::PendingApproval.as_str(), "pending_approval");
+        assert_eq!(OrderStatus::PartiallyFilled.as_str(), "partially_filled");
+        assert_eq!(OrderStatus::OAuthDone.as_str(), "oauth_done");
+
+        assert_eq!(RouteKind::PublicFeed.as_str(), "public-feed");
+        assert_eq!(RouteKind::PrivateOrders.as_str(), "private-orders");
+
+        assert_eq!(UiTheme::DarkMode.as_str(), "darkMode");
+        assert_eq!(UiTheme::HighContrast.as_str(), "highContrast");
+
+        assert_eq!(TifCode::GoodTilCanceled.as_str(), "GoodTilCanceled");
+        assert_eq!(TifCode::IOC.as_str(), "IOC");
+
+        assert_eq!(Severity::LowRisk.as_str(), "LOW_RISK");
+        assert_eq!(Severity::CriticalAlert.as_str(), "CRITICAL_ALERT");
+
+        assert_eq!(SideCode::BuySide.as_str(), "buyside");
+        assert_eq!(SideCode::SellSide.as_str(), "sellside");
+
+        assert_eq!(McpScope::MarketRead.as_str(), "market:read");
+        assert_eq!(McpScope::OrdersExecute.as_str(), "orders:execute");
+        assert_eq!(McpScope::FallbackPlain.as_str(), "FallbackPlain");
+
+        // Display, AsRef<str>, FromStr roundtrip for every variant in ALL
+        for &s in OrderStatus::ALL {
+            let as_ref: &str = s.as_ref();
+            assert_eq!(as_ref, s.as_str());
+            assert_eq!(s.to_string(), s.as_str());
+            assert_eq!(OrderStatus::from_str(s.as_str()), Ok(s));
+        }
+        for &sc in McpScope::ALL {
+            assert_eq!(McpScope::from_str(&sc.to_string()), Ok(sc));
+        }
+
+        let err = McpScope::from_str("bogus:scope").unwrap_err();
+        assert!(err.contains("McpScope") && err.contains("bogus:scope"));
+    }
+}
+"#,
+    );
+
+    let tmp = std::env::temp_dir().join("specc_wire_codecs_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let rs_path = tmp.join("wire.rs");
+    let bin_path = tmp.join("wire_bin");
+    let lib_path = tmp.join("libwire.rlib");
+    fs::write(&rs_path, &rs).unwrap();
+
+    let lib_compile = Command::new("rustc")
+        .args(["--edition=2024", "--crate-type=lib", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&lib_path)
+        .output()
+        .unwrap();
+    assert!(
+        lib_compile.status.success(),
+        "rustc --crate-type=lib -D warnings failed:\n{}",
+        String::from_utf8_lossy(&lib_compile.stderr)
+    );
+
+    let test_compile = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        test_compile.status.success(),
+        "rustc --test -D warnings failed:\n{}",
+        String::from_utf8_lossy(&test_compile.stderr)
+    );
+
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "wire codec e2e tests failed:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // 4. Python E2E test verifying Enum wire values
+    let mut py = spec_lang::compile_to_python(spec).expect("compile wire spec to python");
+    py.push_str(
+        r#"
+assert PlainRole.Admin.value == "Admin"
+assert OrderStatus.PendingApproval.value == "pending_approval"
+assert OrderStatus.OAuthDone.value == "oauth_done"
+assert RouteKind.PublicFeed.value == "public-feed"
+assert UiTheme.DarkMode.value == "darkMode"
+assert TifCode.IOC.value == "IOC"
+assert Severity.CriticalAlert.value == "CRITICAL_ALERT"
+assert SideCode.BuySide.value == "buyside"
+assert McpScope.MarketRead.value == "market:read"
+assert McpScope("market:read") is McpScope.MarketRead
+assert McpScope.FallbackPlain.value == "FallbackPlain"
+"#,
+    );
+    let py_path = tmp.join("wire.py");
+    fs::write(&py_path, &py).unwrap();
+    let py_out = Command::new("python3").arg(&py_path).output().unwrap();
+    assert!(
+        py_out.status.success(),
+        "python3 wire codec test failed:\n{}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+
+    // 5. Inspect JSON metadata test
+    let json_text = inspect_source_json(spec).expect("inspect wire spec");
+    let json_path = tmp.join("wire.json");
+    fs::write(&json_path, &json_text).unwrap();
+    let py_inspect = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, sys
+d = json.load(open(sys.argv[1]))
+by_name = {tu["name"]: tu for tu in d["type_unions"]}
+assert "wire" not in by_name["PlainRole"]
+assert by_name["OrderStatus"]["wire_case"] == "snake_case"
+assert by_name["OrderStatus"]["wire"] == {
+    "PendingApproval": "pending_approval",
+    "PartiallyFilled": "partially_filled",
+    "OAuthDone": "oauth_done",
+}
+assert "wire_case" not in by_name["McpScope"]
+assert by_name["McpScope"]["wire"] == {
+    "MarketRead": "market:read",
+    "OrdersExecute": "orders:execute",
+    "FallbackPlain": "FallbackPlain",
+}
+"#,
+        ])
+        .arg(&json_path)
+        .output()
+        .unwrap();
+    assert!(
+        py_inspect.status.success(),
+        "inspect wire JSON check failed:\nstderr: {}\njson:\n{}",
+        String::from_utf8_lossy(&py_inspect.stderr),
+        json_text
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn scoped_codegen_only_types_and_only_system_e2e() {
+    use spec_lang::codegen::validate_codegen_options;
+    use spec_lang::hash::{compute_spec_hash, compute_spec_hash_with_options};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let spec = r#"
+use std::resilience::CircuitBreaker;
+use std::sync::Lease;
+
+type PriceTicks = i64;
+
+#[wire(snake_case)]
+type VenueId = CoinbaseIntx | KrakenFutures;
+
+type MarketInfo {
+    venue: VenueId,
+    tags: Set<String>,
+    tick_size: PriceTicks,
+}
+
+fn is_valid_tick(t: PriceTicks) -> bool = t > 0;
+
+enum EngineA {
+    Idle -> Active on Start,
+    Active -> Idle on Stop,
+}
+
+enum EngineB {
+    Cold -> Warm on Preheat,
+    Warm -> Cold on Cool,
+}
+
+system SystemA {
+    market: MarketInfo,
+    engine_a: EngineA = Idle,
+    breaker: CircuitBreaker,
+
+    atomic StartA {
+        engine_a: Idle -> Active on Start;
+    }
+}
+
+system SystemB {
+    market: MarketInfo,
+    engine_b: EngineB = Cold,
+    lease: Lease,
+    buckets: Map<String, u64>,
+}
+
+invariant SystemB {
+    sum(v in buckets => *v) >= 0;
+}
+
+fn calc_fee(ticks: PriceTicks) -> i64 implement;
+"#;
+
+    let pkg = check_source(spec).expect("check multi-system spec");
+
+    // Hash backwards compatibility & drift
+    let base_hash = compute_spec_hash(&pkg);
+    assert_eq!(
+        base_hash,
+        compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), false, &BTreeSet::new())
+    );
+    let types_hash =
+        compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), true, &BTreeSet::new());
+    assert_ne!(base_hash, types_hash);
+
+    let sys_a_set: BTreeSet<String> = ["SystemA".to_string()].into_iter().collect();
+    let sys_b_set: BTreeSet<String> = ["SystemB".to_string()].into_iter().collect();
+    let sys_ab_set: BTreeSet<String> =
+        ["SystemB".to_string(), "SystemA".to_string()].into_iter().collect();
+    let hash_a = compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), false, &sys_a_set);
+    let hash_b = compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), false, &sys_b_set);
+    let hash_ab = compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), false, &sys_ab_set);
+    assert_ne!(hash_a, base_hash);
+    assert_ne!(hash_a, types_hash);
+    assert_ne!(hash_a, hash_b);
+    assert_ne!(hash_a, hash_ab);
+
+    // Validation checks
+    let bad_sys_opts = CodegenOptions {
+        only_systems: ["NoSuchSystem".to_string()].into_iter().collect(),
+        ..Default::default()
+    };
+    let err = validate_codegen_options(&pkg, &bad_sys_opts).unwrap_err();
+    assert!(err.contains("unknown system 'NoSuchSystem'"));
+    assert!(err.contains("SystemA") && err.contains("SystemB"));
+
+    let conflict_opts = CodegenOptions {
+        only_types: true,
+        only_systems: sys_a_set.clone(),
+        ..Default::default()
+    };
+    assert!(validate_codegen_options(&pkg, &conflict_opts).is_err());
+
+    let reactive_conflict = CodegenOptions {
+        only_types: true,
+        reactive: ReactiveTarget::Leptos,
+        ..Default::default()
+    };
+    assert!(validate_codegen_options(&pkg, &reactive_conflict).is_err());
+
+    let tmp = std::env::temp_dir().join("specc_scoped_codegen_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 1. `--only-types` mode
+    let only_types_rs = compile_to_rust_with_options(
+        spec,
+        CodegenOptions {
+            only_types: true,
+            ..Default::default()
+        },
+    )
+    .expect("compile --only-types");
+    assert!(only_types_rs.contains("pub type PriceTicks = i64;"));
+    assert!(only_types_rs.contains("pub enum VenueId"));
+    assert!(only_types_rs.contains("pub const fn as_str(&self)"));
+    assert!(only_types_rs.contains("pub struct MarketInfo"));
+    assert!(only_types_rs.contains("pub fn is_valid_tick("));
+    assert!(only_types_rs.contains("use std::collections::BTreeSet;"));
+    // Skipped items & unused imports
+    assert!(!only_types_rs.contains("BTreeMap"));
+    assert!(!only_types_rs.contains("pub enum EngineA"));
+    assert!(!only_types_rs.contains("pub enum EngineB"));
+    assert!(!only_types_rs.contains("pub struct SystemA"));
+    assert!(!only_types_rs.contains("pub struct SystemB"));
+    assert!(!only_types_rs.contains("pub trait Holes"));
+    assert!(!only_types_rs.contains("TransitionError"));
+    assert!(!only_types_rs.contains("MachineMeta"));
+    assert!(!only_types_rs.contains("std_resilience"));
+    assert!(!only_types_rs.contains("std_sync"));
+    assert!(!only_types_rs.contains("__spec_sum"));
+
+    let types_rs_path = tmp.join("only_types.rs");
+    let types_rlib = tmp.join("libonly_types.rlib");
+    let types_bin = tmp.join("only_types_bin");
+    fs::write(&types_rs_path, &only_types_rs).unwrap();
+    for (args, out_file) in [
+        (vec!["--edition=2024", "--crate-type=lib", "-D", "warnings"], &types_rlib),
+        (vec!["--edition=2024", "--test", "-D", "warnings"], &types_bin),
+    ] {
+        let out = Command::new("rustc")
+            .args(&args)
+            .arg(&types_rs_path)
+            .arg("-o")
+            .arg(out_file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "rustc {:?} failed on --only-types:\n{}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let run_types = Command::new(&types_bin).output().unwrap();
+    assert!(run_types.status.success());
+
+    // 2. `--only-system SystemA` mode
+    let only_a_rs = compile_to_rust_with_options(
+        spec,
+        CodegenOptions {
+            only_systems: sys_a_set.clone(),
+            ..Default::default()
+        },
+    )
+    .expect("compile --only-system SystemA");
+    assert!(only_a_rs.contains("pub struct MarketInfo"));
+    assert!(only_a_rs.contains("pub fn is_valid_tick("));
+    assert!(only_a_rs.contains("pub enum EngineA"));
+    assert!(only_a_rs.contains("pub struct SystemA"));
+    assert!(only_a_rs.contains("pub mod std_resilience"));
+    assert!(only_a_rs.contains("pub trait Holes"));
+    // SystemB, EngineB, std_sync, BTreeMap, and __spec_sum must be absent!
+    assert!(!only_a_rs.contains("pub struct SystemB"));
+    assert!(!only_a_rs.contains("pub enum EngineB"));
+    assert!(!only_a_rs.contains("std_sync"));
+    assert!(!only_a_rs.contains("BTreeMap"));
+    assert!(!only_a_rs.contains("__spec_sum"));
+
+    let sys_a_path = tmp.join("only_a.rs");
+    let sys_a_rlib = tmp.join("libonly_a.rlib");
+    let sys_a_bin = tmp.join("only_a_bin");
+    fs::write(&sys_a_path, &only_a_rs).unwrap();
+    for (args, out_file) in [
+        (vec!["--edition=2024", "--crate-type=lib", "-D", "warnings"], &sys_a_rlib),
+        (vec!["--edition=2024", "--test", "-D", "warnings"], &sys_a_bin),
+    ] {
+        let out = Command::new("rustc")
+            .args(&args)
+            .arg(&sys_a_path)
+            .arg("-o")
+            .arg(out_file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "rustc {:?} failed on --only-system SystemA:\n{}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let run_a = Command::new(&sys_a_bin).output().unwrap();
+    assert!(run_a.status.success());
+
+    // 3. `--only-system SystemA --reactive leptos` emits SystemAStore only
+    let only_a_reactive = compile_to_rust_with_options(
+        spec,
+        CodegenOptions {
+            only_systems: sys_a_set,
+            reactive: ReactiveTarget::Leptos,
+            ..Default::default()
+        },
+    )
+    .expect("compile --only-system SystemA --reactive leptos");
+    assert!(only_a_reactive.contains("pub struct SystemAStore"));
+    assert!(!only_a_reactive.contains("pub struct SystemBStore"));
+    assert!(!only_a_reactive.contains("pub enum EngineB"));
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn computed_transitions_parser_and_checker_validation() {
+    // 1. Lexer distinguishes `.` and `..` cleanly (including after numbers)
+    let toks = spec_lang::lexer::tokenize("rev = rev + 1, ..prev, 100.5").expect("tokenize");
+    assert!(
+        toks.iter()
+            .any(|t| t.kind == spec_lang::lexer::TokenKind::DotDot && t.lexeme == "..")
+    );
+    assert!(
+        toks.iter()
+            .any(|t| t.kind == spec_lang::lexer::TokenKind::Number("100.5".into()))
+    );
+
+    // 2. Classic shape-annotated transition `-> Target { field: Type } on Ev` stays backwards compatible
+    let classic_shape = r#"
+enum Doc {
+    Idle -> Editing { slug: String, rev: u64 } on Open,
+    Editing { slug: String, rev: u64 } -> Idle on Close,
+}
+"#;
+    let parsed_classic = spec_lang::parser::parse(classic_shape).expect("parse classic shape");
+    spec_lang::check::check(&parsed_classic).expect("check classic shape");
+    let spec_lang::ast::Item::Enum(doc_en) = &parsed_classic.items[0] else {
+        panic!("expected enum");
+    };
+    assert!(!doc_en.variants[0].transitions[0].is_computed());
+
+    // 3. `..` and `..prev` and `-> Payload { .. } on Noop` and `-> Unit on Reset` parse & check cleanly
+    let valid_spread = r#"
+type Rev = u64;
+
+enum Draft {
+    Idle
+        -> Editing { slug = slug, rev = rev } on Open(slug: String, rev: Rev),
+    Editing { slug: String, rev: u64 }
+        -> Editing { .. } on Noop
+        -> Editing { rev = rev + 1, ..prev } on Bump
+        -> Idle on Reset,
+}
+"#;
+    check_source(valid_spread).expect("valid spread & alias-compatible spread");
+
+    // 4. Duplicate `..` fails parse
+    let dup_spread = r#"
+enum Draft {
+    Editing { a: u64 } -> Editing { .., .. } on Noop,
+}
+"#;
+    assert!(spec_lang::parser::parse(dup_spread).is_err());
+
+    // 5. Unknown target field rejected
+    let unknown_field = r#"
+enum Draft {
+    Editing { rev: u64 } -> Editing { bogus = 1, .. } on Bump,
+}
+"#;
+    let errs = check_source(unknown_field).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.contains("unknown field 'bogus'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 6. Duplicate field assignment rejected
+    let dup_field = r#"
+enum Draft {
+    Editing { rev: u64 } -> Editing { rev = 1, rev = 2 } on Bump,
+}
+"#;
+    let errs = check_source(dup_field).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("assigns field 'rev' more than once")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 7. Missing target field without `..` rejected
+    let missing_field = r#"
+enum Draft {
+    Editing { slug: String, rev: u64 } -> Editing { rev = rev + 1 } on Bump,
+}
+"#;
+    let errs = check_source(missing_field).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.contains("missing field 'slug'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 8. Wildcard `* -> Failed { reason = reason, .. }` reports the exact source state missing `slug`
+    let wildcard_missing_spread = r#"
+enum Draft {
+    Idle -> Editing { slug = slug } on Open(slug: String),
+    Editing { slug: String } -> Editing { .. } on Noop,
+    Failed { slug: String, reason: String } -> Idle on Reset,
+    * -> Failed { reason = reason, .. } on Fail(reason: String),
+}
+"#;
+    let errs = check_source(wildcard_missing_spread).unwrap_err();
+    assert!(
+        errs.iter().any(|e| e.contains("source state 'Idle'") && e.contains("no field 'slug'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 9. Incompatible `..` spread field type rejected
+    let bad_spread_ty = r#"
+enum Draft {
+    Editing { rev: u32 } -> Saving { .. } on Save,
+    Saving { rev: u64 } -> Editing { rev = 1 } on Done,
+}
+"#;
+    let errs = check_source(bad_spread_ty).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("source type 'u32'") && e.contains("target type 'u64'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 10. Inconsistent event parameter signatures across transitions of the same event rejected
+    let bad_sig = r#"
+enum Draft {
+    Idle -> Editing { body = body } on SetBody(body: String),
+    Editing { body: String } -> Editing { body = body } on SetBody(body: u64),
+}
+"#;
+    let errs = check_source(bad_sig).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("inconsistent parameter signature")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 11. Different param names with matching types ARE allowed
+    let diff_param_names = r#"
+enum Draft {
+    Idle -> Editing { body = initial_body } on SetBody(initial_body: String),
+    Editing { body: String } -> Editing { body = new_body } on SetBody(new_body: String),
+}
+"#;
+    check_source(diff_param_names).expect("matching param types with different names should pass");
+
+    // 12. Mixing computed and classic caller-supplied payload transitions on same event rejected
+    let mixed_event = r#"
+enum Draft {
+    Idle -> Editing on SetBody,
+    Editing { body: String } -> Editing { body = body } on SetBody,
+}
+"#;
+    let errs = check_source(mixed_event).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("mixes computed transitions")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 13. Unknown identifier in field update & `prev.unknown` rejected
+    let bad_ident = r#"
+enum Draft {
+    Editing { rev: u64 } -> Editing { rev = typo_var + 1 } on Bump,
+}
+"#;
+    let errs = check_source(bad_ident).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("unknown identifier 'typo_var'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    let bad_prev = r#"
+enum Draft {
+    Editing { rev: u64 } -> Editing { rev = prev.nope + 1 } on Bump,
+}
+"#;
+    let errs = check_source(bad_prev).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("unknown source field 'prev.nope'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    // 14. Atomic event argument arity mismatch & unknown arg identifier rejected
+    let bad_atomic_arity = r#"
+enum Draft {
+    Idle -> Editing { body = body } on Open(body: String),
+    Editing { body: String } -> Idle on Close,
+}
+system S {
+    draft: Draft = Idle,
+    atomic OpenIt {
+        draft: Idle -> Editing on Open;
+    }
+}
+"#;
+    let errs = check_source(bad_atomic_arity).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("supplies 0 argument(s)") && e.contains("expects 1 parameter(s)")),
+        "unexpected errs: {:?}",
+        errs
+    );
+
+    let bad_atomic_ident = r#"
+enum Draft {
+    Idle -> Editing { body = body } on Open(body: String),
+    Editing { body: String } -> Idle on Close,
+}
+system S {
+    draft: Draft = Idle,
+    atomic OpenIt(body: String) {
+        draft: Idle -> Editing on Open(typo_arg);
+    }
+}
+"#;
+    let errs = check_source(bad_atomic_ident).unwrap_err();
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("unknown identifier 'typo_arg'")),
+        "unexpected errs: {:?}",
+        errs
+    );
+}
+
+#[test]
+fn computed_transitions_wiki_draft_rust_python_verify_and_leptos_e2e() {
+    let wiki_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/wiki_draft.spec");
+
+    // 1. Model checker verifies WikiWorkspace cleanly with 0 deadlocks, 0 violations, 0 warnings
+    let report = spec_lang::verify_file(&wiki_path).expect("verify wiki_draft.spec");
+    assert!(
+        !report.has_failures(),
+        "expected wiki_draft.spec to verify cleanly, got: {:?}",
+        report
+    );
+    assert!(
+        report.warnings.is_empty(),
+        "expected 0 warnings, got: {:?}",
+        report.warnings
+    );
+    assert_eq!(report.systems.len(), 1);
+    assert_eq!(report.systems[0].system, "WikiWorkspace");
+    assert_eq!(report.systems[0].states_explored, 5);
+
+    let tmp = std::env::temp_dir().join("specc_pr007_wiki_draft_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    // 2. `specc inspect --json` exposes event_params, field_updates, spread_prev, atomic params & event_args
+    let json_text = inspect_file_json(&wiki_path).expect("inspect wiki_draft");
+    let json_path = tmp.join("wiki_draft.json");
+    fs::write(&json_path, &json_text).unwrap();
+    let py_inspect = Command::new("python3")
+        .args([
+            "-c",
+            r#"
+import json, sys
+d = json.load(open(sys.argv[1]))
+wd = next(m for m in d["machines"] if m["name"] == "WikiDraft")
+edit = next(t for t in wd["transitions"] if t["event"] == "EditBody")
+assert edit["event_params"] == [{"name": "new_body", "ty": "String"}]
+assert edit["spread_prev"] is True
+assert len(edit["field_updates"]) == 2
+ws = next(s for s in d["systems"] if s["name"] == "WikiWorkspace")
+eb = next(a for a in ws["atomics"] if a["name"] == "EditWikiBody")
+assert eb["params"] == [{"name": "new_body", "ty": "String"}]
+assert eb["steps"][0]["event_args"] == ["new_body"]
+"#,
+        ])
+        .arg(&json_path)
+        .output()
+        .unwrap();
+    assert!(
+        py_inspect.status.success(),
+        "wiki_draft inspect JSON check failed:\nstderr: {}\njson:\n{}",
+        String::from_utf8_lossy(&py_inspect.stderr),
+        json_text
+    );
+
+    // 3. Rust E2E (`rustc --edition=2024 --test -D warnings`)
+    let mut rs = compile_file_to_rust(&wiki_path).expect("compile wiki_draft to rust");
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod wiki_draft_e2e_tests {
+    use super::*;
+
+    #[test]
+    fn computed_fsm_methods_clone_strings_and_preserve_state_on_error() {
+        let mut draft = WikiDraft::Idle;
+
+        // Guard `when rev > 0` fails and leaves `draft` untouched
+        let err = draft
+            .open("intro".into(), "Intro".into(), "hello".into(), 0)
+            .unwrap_err();
+        assert_eq!(err, TransitionError::GuardFailed("rev > 0"));
+        assert_eq!(draft, WikiDraft::Idle);
+
+        // Open succeeds with 1-line call
+        let rec = draft
+            .open("intro".into(), "Intro".into(), "v1".into(), 1)
+            .expect("open ok");
+        assert_eq!(rec.machine, "WikiDraft");
+        assert_eq!(rec.from, "Idle");
+        assert_eq!(rec.event, "Open");
+        assert_eq!(rec.to, "Editing");
+        assert_eq!(rec.spec_hash, SPEC_HASH);
+
+        // EditBody clones unchanged String fields (`slug`, `title`) via `..` and increments `rev`
+        let rec = draft.edit_body("v2".into()).expect("edit body ok");
+        assert_eq!(rec.event, "EditBody");
+        assert_eq!(
+            draft,
+            WikiDraft::Editing {
+                slug: "intro".into(),
+                title: "Intro".into(),
+                body: "v2".into(),
+                rev: 2,
+            }
+        );
+
+        // Save spreads all 4 fields + sets attempt = 1
+        draft.save().expect("save ok");
+        assert_eq!(
+            draft,
+            WikiDraft::Saving {
+                slug: "intro".into(),
+                title: "Intro".into(),
+                body: "v2".into(),
+                rev: 2,
+                attempt: 1,
+            }
+        );
+
+        // RetrySave increments attempt 1 -> 2 -> 3, then fails guard leaving attempt == 3 intact
+        draft.retry_save().expect("retry 2");
+        draft.retry_save().expect("retry 3");
+        let err = draft.retry_save().unwrap_err();
+        assert_eq!(err, TransitionError::GuardFailed("attempt < 3"));
+        assert_eq!(
+            draft,
+            WikiDraft::Saving {
+                slug: "intro".into(),
+                title: "Intro".into(),
+                body: "v2".into(),
+                rev: 2,
+                attempt: 3,
+            }
+        );
+
+        // SaveErr carries `reason` and spreads `slug`
+        draft.save_err("timeout".into()).expect("save_err ok");
+        assert_eq!(
+            draft,
+            WikiDraft::Failed {
+                slug: "intro".into(),
+                reason: "timeout".into(),
+            }
+        );
+
+        // Invalid event from Failed leaves state untouched
+        assert!(matches!(
+            draft.save(),
+            Err(TransitionError::InvalidTransition { from: "Failed", event: "Save", .. })
+        ));
+        assert_eq!(draft.state_name(), "Failed");
+
+        // Unit-target `reset()` returns to Idle
+        let rec = draft.reset().expect("reset ok");
+        assert_eq!(rec.to, "Idle");
+        assert_eq!(draft, WikiDraft::Idle);
+    }
+
+    #[test]
+    fn parameterized_atomics_coordinate_and_rollback_on_error() {
+        let mut ws = WikiWorkspace::new().expect("init workspace");
+        ws.open_draft("guide".into(), "Guide".into(), "v1".into(), 1)
+            .expect("open draft");
+        assert_eq!(ws.sync, SyncState::Clean);
+
+        // First edit marks Clean -> Dirty
+        ws.edit_wiki_body("v2".into()).expect("edit 1");
+        assert_eq!(ws.sync, SyncState::Dirty);
+        // Second edit is idempotent on `sync: * -> Dirty`
+        ws.edit_wiki_body("v3".into()).expect("edit 2");
+        assert_eq!(
+            ws.draft,
+            WikiDraft::Editing {
+                slug: "guide".into(),
+                title: "Guide".into(),
+                body: "v3".into(),
+                rev: 3,
+            }
+        );
+
+        // StartSave transitions both machines atomically
+        ws.start_save().expect("start save");
+        assert_eq!(ws.sync, SyncState::Syncing);
+        assert_eq!(ws.draft.state_name(), "Saving");
+
+        // Editing while Syncing is blocked by `require sync != Syncing` with zero mutation
+        let before = ws.clone();
+        assert_eq!(
+            ws.edit_wiki_body("v4".into()),
+            Err(TransitionError::GuardFailed("sync != Syncing"))
+        );
+        assert_eq!(ws, before);
+
+        // Retry until attempt == 3, then 4th fails guard and preserves full workspace state
+        ws.retry_draft_save().expect("retry 2");
+        ws.retry_draft_save().expect("retry 3");
+        let before_retry = ws.clone();
+        assert_eq!(
+            ws.retry_draft_save(),
+            Err(TransitionError::GuardFailed("attempt < 3"))
+        );
+        assert_eq!(ws, before_retry);
+
+        // CompleteSave advances rev 3 -> 4 and marks Clean
+        ws.complete_save().expect("complete save");
+        assert_eq!(ws.sync, SyncState::Clean);
+        assert_eq!(
+            ws.draft,
+            WikiDraft::Editing {
+                slug: "guide".into(),
+                title: "Guide".into(),
+                body: "v3".into(),
+                rev: 4,
+            }
+        );
+
+        // Edit -> Save -> FailSave -> ResetDraft roundtrip
+        ws.edit_wiki_body("v5".into()).expect("edit v5");
+        ws.start_save().expect("start save 2");
+        ws.fail_save("503".into()).expect("fail save");
+        assert_eq!(ws.sync, SyncState::Dirty);
+        assert_eq!(
+            ws.draft,
+            WikiDraft::Failed {
+                slug: "guide".into(),
+                reason: "503".into(),
+            }
+        );
+        ws.reset_draft().expect("reset draft");
+        assert_eq!(ws.draft, WikiDraft::Idle);
+        assert_eq!(ws.sync, SyncState::Clean);
+    }
+}
+"#,
+    );
+
+    let rs_path = tmp.join("wiki_draft.rs");
+    let bin_path = tmp.join("wiki_draft_bin");
+    fs::write(&rs_path, &rs).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc -D warnings failed on wiki_draft.spec:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "wiki_draft Rust E2E tests failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
+    );
+
+    // 4. `--reactive leptos` E2E on `examples/wiki_draft.spec` (`rustc --edition=2024 --test -D warnings`)
+    let mut leptos_rs = compile_file_to_rust_with_options(
+        &wiki_path,
+        CodegenOptions {
+            reactive: ReactiveTarget::Leptos,
+            ..Default::default()
+        },
+    )
+    .expect("compile wiki_draft --reactive leptos");
+    assert!(leptos_rs.contains("pub fn edit_wiki_body(self, new_body: String) -> Result<(), TransitionError>"));
+    assert!(leptos_rs.contains("pub fn open_draft(self, slug: String, title: String, body: String, rev: u64) -> Result<(), TransitionError>"));
+
+    let leptos_shim = r#"
+pub mod leptos {
+    pub mod prelude {
+        use std::any::{Any, TypeId};
+        use std::cell::{Ref, RefCell};
+        use std::collections::HashMap;
+        use std::marker::PhantomData;
+        use std::ops::Deref;
+
+        thread_local! {
+            static SLOTS: RefCell<Vec<RefCell<Box<dyn Any>>>> = RefCell::new(Vec::new());
+            static CONTEXTS: RefCell<HashMap<TypeId, Box<dyn Any>>> = RefCell::new(HashMap::new());
+        }
+
+        #[derive(Debug)]
+        pub struct ReadSignal<T> { id: usize, _m: PhantomData<fn() -> T> }
+        impl<T> Clone for ReadSignal<T> { fn clone(&self) -> Self { *self } }
+        impl<T> Copy for ReadSignal<T> {}
+        impl<T> PartialEq for ReadSignal<T> { fn eq(&self, o: &Self) -> bool { self.id == o.id } }
+        impl<T> Eq for ReadSignal<T> {}
+
+        #[derive(Debug)]
+        pub struct WriteSignal<T> { id: usize, _m: PhantomData<fn(T)> }
+        impl<T> Clone for WriteSignal<T> { fn clone(&self) -> Self { *self } }
+        impl<T> Copy for WriteSignal<T> {}
+        impl<T> PartialEq for WriteSignal<T> { fn eq(&self, o: &Self) -> bool { self.id == o.id } }
+        impl<T> Eq for WriteSignal<T> {}
+
+        pub fn signal<T: Send + Sync + 'static>(value: T) -> (ReadSignal<T>, WriteSignal<T>) {
+            let id = SLOTS.with(|s| {
+                let mut s = s.borrow_mut();
+                let id = s.len();
+                s.push(RefCell::new(Box::new(value)));
+                id
+            });
+            (ReadSignal { id, _m: PhantomData }, WriteSignal { id, _m: PhantomData })
+        }
+
+        pub struct ReadGuard<T: 'static> { val: T }
+        impl<T: 'static> Deref for ReadGuard<T> {
+            type Target = T;
+            fn deref(&self) -> &T { &self.val }
+        }
+
+        #[derive(Debug, Clone)]
+        pub struct Memo<T> { val: T }
+        impl<T: Copy> Copy for Memo<T> {}
+        impl<T: Clone + Send + Sync + 'static> Memo<T> {
+            pub fn new(f: impl Fn(Option<&T>) -> T + Send + Sync + 'static) -> Self { Self { val: f(None) } }
+            pub fn get(&self) -> T { self.val.clone() }
+        }
+
+        pub trait Read { type Value: 'static; fn read(&self) -> ReadGuard<Self::Value>; }
+        pub trait ReadUntracked { type Value: 'static; fn read_untracked(&self) -> ReadGuard<Self::Value>; }
+        pub trait Get { type Value; fn get(&self) -> Self::Value; }
+        pub trait GetUntracked { type Value; fn get_untracked(&self) -> Self::Value; }
+        pub trait Set { type Value; fn set(&self, value: Self::Value); }
+        pub trait Dispose { fn dispose(self); }
+
+        fn read_slot<T: Clone + 'static>(id: usize) -> T {
+            SLOTS.with(|s| {
+                let r = s.borrow();
+                let cell: Ref<'_, Box<dyn Any>> = r[id].borrow();
+                cell.downcast_ref::<T>().unwrap().clone()
+            })
+        }
+
+        impl<T: Clone + Send + Sync + 'static> Read for ReadSignal<T> {
+            type Value = T;
+            fn read(&self) -> ReadGuard<T> { ReadGuard { val: read_slot::<T>(self.id) } }
+        }
+        impl<T: Clone + Send + Sync + 'static> ReadUntracked for ReadSignal<T> {
+            type Value = T;
+            fn read_untracked(&self) -> ReadGuard<T> { ReadGuard { val: read_slot::<T>(self.id) } }
+        }
+        impl<T: Clone + Send + Sync + 'static> Get for ReadSignal<T> {
+            type Value = T;
+            fn get(&self) -> T { read_slot::<T>(self.id) }
+        }
+        impl<T: Clone + Send + Sync + 'static> GetUntracked for ReadSignal<T> {
+            type Value = T;
+            fn get_untracked(&self) -> T { read_slot::<T>(self.id) }
+        }
+        impl<T: Send + Sync + 'static> Set for WriteSignal<T> {
+            type Value = T;
+            fn set(&self, value: T) {
+                SLOTS.with(|s| { *s.borrow()[self.id].borrow_mut() = Box::new(value); });
+            }
+        }
+        impl<T> Dispose for ReadSignal<T> { fn dispose(self) {} }
+        pub fn provide_context<T: Send + Sync + 'static>(val: T) {
+            CONTEXTS.with(|c| { c.borrow_mut().insert(TypeId::of::<T>(), Box::new(val)); });
+        }
+        pub fn use_context<T: Clone + 'static>() -> Option<T> {
+            CONTEXTS.with(|c| c.borrow().get(&TypeId::of::<T>()).and_then(|v| v.downcast_ref::<T>()).cloned())
+        }
+        pub fn expect_context<T: Clone + 'static>() -> T { use_context::<T>().expect("missing context") }
+    }
+}
+
+#[cfg(test)]
+mod wiki_leptos_e2e {
+    use super::*;
+    use super::leptos::prelude::GetUntracked as _;
+
+    #[test]
+    fn leptos_store_supports_computed_parameterized_atomics() {
+        let store = WikiWorkspaceStore::new().expect("new store");
+        assert!(store.can_open_draft());
+        assert!(!store.can_edit_wiki_body());
+
+        // Guard failure leaves store untouched
+        assert_eq!(
+            store.open_draft("s".into(), "T".into(), "B".into(), 0),
+            Err(TransitionError::GuardFailed("rev > 0"))
+        );
+        assert_eq!(store.draft.get_untracked(), WikiDraft::Idle);
+
+        store.open_draft("s".into(), "T".into(), "v1".into(), 1).expect("open");
+        assert!(store.can_edit_wiki_body());
+
+        let recs = store.edit_wiki_body_audited("v2".into()).expect("edit audited");
+        assert_eq!(recs.len(), 2);
+        assert_eq!(recs[0].event, "EditBody");
+        assert_eq!(recs[1].event, "MarkDirty");
+        assert_eq!(store.sync.get_untracked(), SyncState::Dirty);
+
+        store.start_save().expect("start save");
+        assert!(!store.can_edit_wiki_body());
+        store.retry_draft_save().expect("retry 2");
+        store.complete_save().expect("complete save");
+        assert_eq!(
+            store.draft.get_untracked(),
+            WikiDraft::Editing {
+                slug: "s".into(),
+                title: "T".into(),
+                body: "v2".into(),
+                rev: 3,
+            }
+        );
+    }
+}
+"#;
+    leptos_rs.push_str(leptos_shim);
+    let leptos_rs_path = tmp.join("wiki_draft_leptos.rs");
+    let leptos_bin_path = tmp.join("wiki_draft_leptos_bin");
+    fs::write(&leptos_rs_path, &leptos_rs).unwrap();
+    let compile_leptos = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&leptos_rs_path)
+        .arg("-o")
+        .arg(&leptos_bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile_leptos.status.success(),
+        "rustc -D warnings failed on wiki_draft --reactive leptos:\n{}",
+        String::from_utf8_lossy(&compile_leptos.stderr)
+    );
+    let run_leptos = Command::new(&leptos_bin_path).output().unwrap();
+    assert!(
+        run_leptos.status.success(),
+        "wiki_draft leptos tests failed:\n{}",
+        String::from_utf8_lossy(&run_leptos.stdout)
+    );
+
+    // 5. Python E2E on `examples/wiki_draft.spec`
+    let mut py = compile_file_to_python(&wiki_path).expect("compile wiki_draft to python");
+    py.push_str(
+        r#"
+# Direct FSM computed methods
+d = WikiDraftIdle()
+try:
+    d.open("intro", "Intro", "v1", 0)
+    raise AssertionError("expected GuardFailed")
+except TransitionError as e:
+    assert "GuardFailed: rev > 0" in str(e)
+
+d = d.open("intro", "Intro", "v1", 1)
+assert d == WikiDraftEditing(slug="intro", title="Intro", body="v1", rev=1)
+d = d.edit_body("v2")
+assert d == WikiDraftEditing(slug="intro", title="Intro", body="v2", rev=2)
+d = d.save()
+assert d == WikiDraftSaving(slug="intro", title="Intro", body="v2", rev=2, attempt=1)
+d = d.retry_save()
+d = d.retry_save()
+assert d.attempt == 3
+try:
+    d.retry_save()
+    raise AssertionError("expected GuardFailed on attempt == 3")
+except TransitionError as e:
+    assert "GuardFailed: attempt < 3" in str(e)
+d = d.save_err("timeout")
+assert d == WikiDraftFailed(slug="intro", reason="timeout")
+d = d.reset()
+assert d == WikiDraftIdle()
+
+# Parameterized system atomics & rollback
+ws = WikiWorkspace.new()
+ws.open_draft("guide", "Guide", "v1", 1)
+ws.edit_wiki_body("v2")
+assert ws.sync == SyncStateDirty()
+ws.edit_wiki_body("v3")
+assert ws.draft == WikiDraftEditing(slug="guide", title="Guide", body="v3", rev=3)
+ws.start_save()
+assert ws.sync == SyncStateSyncing()
+try:
+    ws.edit_wiki_body("blocked")
+    raise AssertionError("expected GuardFailed while Syncing")
+except TransitionError as e:
+    assert "GuardFailed: sync != Syncing" in str(e)
+assert ws.draft.body == "v3"
+ws.complete_save()
+assert ws.sync == SyncStateClean()
+assert ws.draft == WikiDraftEditing(slug="guide", title="Guide", body="v3", rev=4)
+"#,
+    );
+    let py_path = tmp.join("wiki_draft.py");
+    fs::write(&py_path, &py).unwrap();
+    let py_out = Command::new("python3").arg(&py_path).output().unwrap();
+    assert!(
+        py_out.status.success(),
+        "python3 failed on wiki_draft.spec:\n{}",
+        String::from_utf8_lossy(&py_out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn computed_transitions_shadowing_multi_arm_mixed_atomic_and_generic_e2e() {
+    let spec = r#"
+enum ShadowDoc {
+    Active { body: String, prev_body: String, rev: u64 }
+        -> Active { body = body, prev_body = prev.body, rev = rev + 1 }
+           on Replace(body: String)
+        -> Active { body = tag, prev_body = tag, rev = rev + 1 }
+           on DuplicateTag(tag: String)
+        -> Active { .. } on Noop,
+}
+
+enum MultiArmGate {
+    Counting { hits: u32 }
+        -> Counting { hits = hits + delta } on Record(delta: u32) when hits + delta < 5
+        -> Tripped { total = hits + delta } on Record(delta: u32) when hits + delta >= 5,
+    Tripped { total: u32 }
+        -> Counting { hits = 0 } on Reset,
+}
+
+enum ClassicNote {
+    Empty -> Filled on Fill,
+    Filled { text: String } -> Empty on Clear,
+}
+
+enum Boxed<T> {
+    Held { item: T, version: u64 }
+        -> Held { version = version + 1, .. } on Bump,
+}
+
+system MixedSystem {
+    gate: MultiArmGate,
+    note: ClassicNote = Empty,
+
+    atomic RecordAndFill(delta: u32) {
+        gate: Counting -> Tripped on Record(delta);
+        note: Empty -> Filled on Fill;
+    }
+
+    atomic OnlyRecord(delta: u32) {
+        gate: Counting -> Counting on Record(delta);
+    }
+}
+
+invariant MixedSystem {
+    // Deliberately enforce: never Tripped while note is Empty
+    !(gate is Tripped && note == Empty);
+}
+"#;
+
+    let tmp = std::env::temp_dir().join("specc_pr007_edge_cases_e2e");
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let mut rs = compile_to_rust(spec).expect("compile edge-case computed spec");
+    rs.push_str(
+        r#"
+#[cfg(test)]
+mod edge_case_tests {
+    use super::*;
+
+    #[test]
+    fn shadowing_multi_use_multi_arm_generic_and_mixed_atomic_work() {
+        // 1. Shadowing (`body = body`, `prev.body`) and multi-use non-Copy param (`tag` used twice)
+        let mut doc = ShadowDoc::Active {
+            body: "v1".into(),
+            prev_body: "".into(),
+            rev: 1,
+        };
+        doc.replace("v2".into()).expect("replace");
+        assert_eq!(
+            doc,
+            ShadowDoc::Active {
+                body: "v2".into(),
+                prev_body: "v1".into(),
+                rev: 2,
+            }
+        );
+        doc.duplicate_tag("dup".into()).expect("dup tag");
+        assert_eq!(
+            doc,
+            ShadowDoc::Active {
+                body: "dup".into(),
+                prev_body: "dup".into(),
+                rev: 3,
+            }
+        );
+        doc.noop().expect("noop spread");
+        assert_eq!(
+            doc,
+            ShadowDoc::Active {
+                body: "dup".into(),
+                prev_body: "dup".into(),
+                rev: 3,
+            }
+        );
+
+        // 2. Multi-arm guarded branching on the same event
+        let mut gate = MultiArmGate::Counting { hits: 2 };
+        let r1 = gate.record(2).expect("2 + 2 < 5 stays Counting");
+        assert_eq!(r1.to, "Counting");
+        assert_eq!(gate, MultiArmGate::Counting { hits: 4 });
+        let r2 = gate.record(1).expect("4 + 1 >= 5 trips");
+        assert_eq!(r2.to, "Tripped");
+        assert_eq!(gate, MultiArmGate::Tripped { total: 5 });
+        gate.reset().expect("reset");
+        assert_eq!(gate, MultiArmGate::Counting { hits: 0 });
+
+        // 3. Generic enum `Boxed<String>` computed method clones `T: Clone` via `..`
+        let mut boxed = Boxed::Held {
+            item: "payload".to_string(),
+            version: 1,
+        };
+        boxed.bump().expect("bump generic");
+        assert_eq!(
+            boxed,
+            Boxed::Held {
+                item: "payload".to_string(),
+                version: 2,
+            }
+        );
+
+        // 4. Mixed atomic (computed step + classic payload step) + rollback when target doesn't match
+        let mut sys = MixedSystem::new(MultiArmGate::Counting { hits: 1 }).expect("init");
+        // Calling `record_and_fill(2, ...)` produces Counting (not Tripped) -> rejected & rolled back!
+        assert!(matches!(
+            sys.record_and_fill(2, ClassicNote::Filled { text: "ok".into() }),
+            Err(TransitionError::InvalidTransition { event: "Record", to: "Counting", .. })
+        ));
+        assert_eq!(sys.gate, MultiArmGate::Counting { hits: 1 });
+        assert_eq!(sys.note, ClassicNote::Empty);
+
+        // Calling `record_and_fill(4, Filled)` succeeds atomically
+        sys.record_and_fill(4, ClassicNote::Filled { text: "tripped".into() })
+            .expect("mixed atomic ok");
+        assert_eq!(sys.gate, MultiArmGate::Tripped { total: 5 });
+        assert_eq!(sys.note, ClassicNote::Filled { text: "tripped".into() });
+    }
+}
+"#,
+    );
+
+    let rs_path = tmp.join("edges.rs");
+    let bin_path = tmp.join("edges_bin");
+    fs::write(&rs_path, &rs).unwrap();
+    let compile = Command::new("rustc")
+        .args(["--edition=2024", "--test", "-D", "warnings"])
+        .arg(&rs_path)
+        .arg("-o")
+        .arg(&bin_path)
+        .output()
+        .unwrap();
+    assert!(
+        compile.status.success(),
+        "rustc -D warnings failed on edge-case computed spec:\n{}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let run = Command::new(&bin_path).output().unwrap();
+    assert!(
+        run.status.success(),
+        "edge-case computed tests failed:\n{}",
+        String::from_utf8_lossy(&run.stdout)
     );
 
     let _ = fs::remove_dir_all(&tmp);

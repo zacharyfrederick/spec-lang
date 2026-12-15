@@ -5,12 +5,19 @@ use std::resilience::Bulkhead;
 
 type SpecHash = String;
 
+#[wire(snake_case)]
+type WireCase = SnakeCase | KebabCase | CamelCase | PascalCase | ScreamingSnake | Lowercase;
+
 type ReactiveTarget = None | Leptos;
 
 type CodegenOptions {
     serde: bool,
     reactive: ReactiveTarget,
     reactive_cfg: Option<String>,
+    external_std: Option<String>,
+    external_mods: Map<Name, String>,
+    only_types: bool,
+    only_systems: Set<Name>,
 }
 
 type Ir {
@@ -23,8 +30,29 @@ type Ir {
     holes: Map<HoleId, HoleSpec>,
 }
 
+type EventParamSpec {
+    name: Name,
+    ty: String,
+}
+
+type FieldUpdateSpec {
+    field: Name,
+    expr: String,
+}
+
+type TransitionSpec {
+    from: Name,
+    to: Name,
+    event: Name,
+    event_params: Vec<EventParamSpec>,
+    field_updates: Vec<FieldUpdateSpec>,
+    spread_prev: bool,
+    guard: Option<String>,
+}
+
 type AtomicSpec {
     name: Name,
+    params: Vec<EventParamSpec>,
     requires: Vec<String>,
     steps: Vec<AtomicStepSpec>,
 }
@@ -34,6 +62,7 @@ type AtomicStepSpec {
     from: String,
     to: Name,
     event: Name,
+    event_args: Vec<String>,
 }
 
 type HoleSpec {
@@ -132,6 +161,7 @@ fn load_modules(ast: Ast) -> Result<LoadedPackage, Vec<Diagnostic>> implement;
 fn check_semantics(pkg: LoadedPackage) -> Result<Ir, Vec<Diagnostic>> implement;
 fn model_check(ir: Ir) -> Result<ProofReport, Trace> implement;
 fn codegen_rust(ir: Ir, opts: CodegenOptions) -> Scaffold implement;
+fn codegen_rust_std(serde: bool) -> Scaffold implement;
 fn codegen_python(ir: Ir) -> Scaffold implement;
 fn inspect_json(ir: Ir) -> String implement;
 fn verify_generated_sync(pkg: LoadedPackage, generated: Code) -> Result<(), Diagnostic> implement;

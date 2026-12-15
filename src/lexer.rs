@@ -4,6 +4,10 @@ use crate::ast::Span;
 pub enum TokenKind {
     Ident(String),
     Number(String),
+    StringLit(String),
+    Hash,       // #
+    LBracket,   // [
+    RBracket,   // ]
     At,         // @
     Arrow,      // ->
     FatArrow,   // =>
@@ -26,6 +30,7 @@ pub enum TokenKind {
     AndAnd,     // &&
     OrOr,       // ||
     Dot,        // .
+    DotDot,     // ..
     Plus,       // +
     Minus,      // -
     Star,       // *
@@ -88,6 +93,7 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
                 ('>', '=') => Some((TokenKind::GtEq, ">=")),
                 ('&', '&') => Some((TokenKind::AndAnd, "&&")),
                 ('|', '|') => Some((TokenKind::OrOr, "||")),
+                ('.', '.') => Some((TokenKind::DotDot, "..")),
                 _ => None,
             };
             if let Some((kind, lex)) = matched {
@@ -104,6 +110,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
 
         // Single-character punctuation
         let single = match c {
+            '#' => Some(TokenKind::Hash),
+            '[' => Some(TokenKind::LBracket),
+            ']' => Some(TokenKind::RBracket),
             '@' => Some(TokenKind::At),
             '!' => Some(TokenKind::Bang),
             '{' => Some(TokenKind::LBrace),
@@ -138,6 +147,80 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
             continue;
         }
 
+        // Double-quoted string literals (used in attributes such as #[wire("...")])
+        if c == '"' {
+            let start_line = line;
+            let start_col = col;
+            let mut raw = String::new();
+            let mut value = String::new();
+            raw.push('"');
+            i += 1;
+            col += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                let ch = chars[i];
+                if ch == '\n' {
+                    return Err(format!(
+                        "Unterminated string literal at {}:{}",
+                        start_line, start_col
+                    ));
+                }
+                if ch == '"' {
+                    raw.push('"');
+                    i += 1;
+                    col += 1;
+                    closed = true;
+                    break;
+                }
+                if ch == '\\' {
+                    raw.push('\\');
+                    i += 1;
+                    col += 1;
+                    if i >= chars.len() {
+                        return Err(format!(
+                            "Unterminated escape sequence in string literal at {}:{}",
+                            start_line, start_col
+                        ));
+                    }
+                    let esc = chars[i];
+                    raw.push(esc);
+                    match esc {
+                        '"' => value.push('"'),
+                        '\\' => value.push('\\'),
+                        'n' => value.push('\n'),
+                        'r' => value.push('\r'),
+                        't' => value.push('\t'),
+                        '0' => value.push('\0'),
+                        other => {
+                            return Err(format!(
+                                "Unknown escape sequence '\\{}' in string literal at {}:{}",
+                                other, line, col
+                            ));
+                        }
+                    }
+                    i += 1;
+                    col += 1;
+                    continue;
+                }
+                raw.push(ch);
+                value.push(ch);
+                i += 1;
+                col += 1;
+            }
+            if !closed {
+                return Err(format!(
+                    "Unterminated string literal at {}:{}",
+                    start_line, start_col
+                ));
+            }
+            tokens.push(Token {
+                kind: TokenKind::StringLit(value),
+                lexeme: raw,
+                span,
+            });
+            continue;
+        }
+
         // Identifiers
         if c.is_ascii_alphabetic() || c == '_' {
             let start = i;
@@ -158,7 +241,9 @@ pub fn tokenize(src: &str) -> Result<Vec<Token>, String> {
         if c.is_ascii_digit() {
             let start = i;
             while i < chars.len()
-                && (chars[i].is_ascii_alphanumeric() || chars[i] == '.' || chars[i] == '_')
+                && (chars[i].is_ascii_alphanumeric()
+                    || chars[i] == '_'
+                    || (chars[i] == '.' && chars.get(i + 1) != Some(&'.')))
             {
                 i += 1;
                 col += 1;
