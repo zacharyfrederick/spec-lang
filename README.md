@@ -24,15 +24,19 @@ Every primitive in this README is parsed, graph-checked, model-checked (`specc v
 
 ## What It Looks Like
 
-A 55-line `.spec` file defines types, state machines, guards, invariants, and typed `implement;` holes on one screen. This exact spec is extracted from this README by `tests/compiler_tests.rs`, diffed against [`tests/golden/readme_example.rs`](tests/golden/readme_example.rs), and compiled + executed with `rustc --test`:
+A 65-line `.spec` file defines types, state machines, guards, invariants, and typed `implement;` holes on one screen. This exact spec is extracted from this README by `tests/compiler_tests.rs`, diffed against [`tests/golden/readme_example.rs`](tests/golden/readme_example.rs), and compiled + executed with `rustc --test`:
 
 <!-- golden-spec:start -->
 ```rust
+// Example: core position & risk state machine for a trading terminal / trading software.
+
+// Per-account instrument and position-size limits configured in the trading terminal.
 type AccountConfig {
     ticker: String,
     max_qty: u64,
 }
 
+// Position lifecycle tracked by the trading terminal (Flat -> Long/Short -> Closed).
 enum Position {
     Flat
         -> Long on Buy
@@ -49,17 +53,20 @@ enum Position {
     Closed -> !,
 }
 
+// Emergency kill switch used by trading software to halt activity on risk breach.
 enum KillSwitch {
     Armed -> Tripped on Trip,
     Tripped -> Armed on Reset,
 }
 
+// Composed trading account state managed by the trading software.
 system TradingAccount {
     config: AccountConfig,
     kill_switch: KillSwitch = Armed,
     position: Position = Flat,
 }
 
+// Position risk rules: size stays positive and stop-losses only tighten, never loosen.
 invariant Position {
     Long {
         quantity > 0;
@@ -78,10 +85,12 @@ invariant Position {
     }
 }
 
+// Account safety rule: no open position may remain live while the kill switch is tripped.
 invariant TradingAccount {
     !(kill_switch == Tripped && position != Flat && position != Closed);
 }
 
+// Typed holes wired to your trading software's risk engine and broker order-routing API.
 fn risk_approved(entry: f64, stop: f64, qty: u64) -> bool implement;
 effect submit_order(ticker: String, qty: u64) -> Result<String, String> implement;
 ```
