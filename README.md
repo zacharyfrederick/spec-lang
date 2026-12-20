@@ -189,7 +189,35 @@ specc std resilience
 
 ---
 
-## Runnable Starter Projects
+## Examples
+
+Every `.spec` file in [`examples/`](examples/) is validated, model-checked, and compiled to standalone Rust & Python 3.11+ by `cargo test`.
+
+### Multi-File Architectures
+
+| Architecture | Path | What It Models |
+| :--- | :--- | :--- |
+| **Zero-Custody Perp Trader** | [`examples/perp_trader/`](examples/perp_trader/) | 9-file trading terminal & relay blueprint: multi-venue adapters, bracket TP/SL execution, paper simulator, chart/blotter/DOM UX (`std::ui`), **13 verified systems, 0 violations** |
+| **MCP Server** | [`examples/mcp_server/`](examples/mcp_server/) | 5-file Model Context Protocol server: handshake, heartbeat, at-most-once tool execution with approval/idempotency, resumable SSE streams, and dispatch gates (**4 verified systems, 0 violations**) |
+| **IBKR Order Entry** | [`examples/ibkr_order_entry/`](examples/ibkr_order_entry/) | 3-file Interactive Brokers order entry app: TWS link recovery (`1100`/`1101`/`1102`), multi-campaign position book, reconciliation, and `Map` invariants |
+| **Live Trading Desk** | [`examples/trading_desk/`](examples/trading_desk/) | 4-file desk composing market-data feed, risk limits, 2PC execution, and graceful shutdown across `std::net`, `std::resilience`, `std::flow`, `std::sync`, and `std::ops` |
+
+### Standalone Specs (19 Total)
+
+| Domain | Spec | Highlights |
+| :--- | :--- | :--- |
+| **Trading / Execution** | [`order_execution.spec`](examples/order_execution.spec) | Broker acks, `Unknown` reconciliation, monotonic partial fills, `Cancelling -> Filled` race, `KillSwitch` |
+| **AI Agents** | [`llm_agent.spec`](examples/llm_agent.spec) | Deterministic agent loop (`Planning -> Executing -> AwaitingApproval`), step-budget guards, pure vs tool-I/O holes |
+| **Local-First Editor** | [`word_processor.spec`](examples/word_processor.spec) | Collaborative WASM editor composing `std::net::Connection` + `std::ui::*` with modal/IME/pointer exclusivity & CRDT sync invariants |
+| **DevOps / EC2** | [`fleet_deploy.spec`](examples/fleet_deploy.spec) | Zero-downtime blue/green rolling deploys, `std::sync::Lease` lock, `count(... where n is Live) >= min_live` |
+| **Payments / Escrow** | [`escrow_payment.spec`](examples/escrow_payment.spec) | Two-party `Escrow` + `Dispute` cross-machine invariant `!(dispute == Open && escrow == Released)` |
+| **API / Edge** | [`api_gateway.spec`](examples/api_gateway.spec) | Composes `CircuitBreaker`, `TokenBucket`, `Bulkhead`, and `Idempotency` in 19 lines |
+| **Auth / Security** | [`auth_session.spec`](examples/auth_session.spec) | Brute-force lockout guards (`failed_attempts < 4` vs `>= 4`) and exact increment invariants |
+| **Hardware / CPU** | [`z80_cpu.spec`](examples/z80_cpu.spec) | Zilog Z80 machine-cycle FSM, `atomic` DMA `BUSRQ`/`BUSAK` handoff (0 bus-contention violations), pure ALU helpers |
+
+Browse all 19 standalone specs (including [`perp_terminal_ux.spec`](examples/perp_terminal_ux.spec), [`wiki_draft.spec`](examples/wiki_draft.spec), [`wire_codecs.spec`](examples/wire_codecs.spec), [`safety_interlock.spec`](examples/safety_interlock.spec), and [`ci_deployment.spec`](examples/ci_deployment.spec)) plus the self-hosting [`docs/compiler.spec`](docs/compiler.spec) in the [**Example Catalog**](docs/examples.md).
+
+### Runnable Starter Projects
 
 Want to see a complete wired app (`.spec` → `gen_spec` → `holes` → runnable binary + tests)?
 
@@ -199,11 +227,15 @@ Want to see a complete wired app (`.spec` → `gen_spec` → `holes` → runnabl
 | **Python 3.11+** | [`examples/projects/python-webhook-worker/`](examples/projects/python-webhook-worker/) | Composes `std::resilience::Retrying` + `Holes` Protocol + pure spec helper + `unittest` suite |
 
 ```bash
-# Try the Rust project
+# Verify or test any example (Rust or Python 3.11+)
+specc verify examples/perp_trader/
+specc test examples/mcp_server/
+
+# Try the Rust starter project
 cargo test --manifest-path examples/projects/rust-vending-machine/Cargo.toml
 cargo run  --manifest-path examples/projects/rust-vending-machine/Cargo.toml
 
-# Try the Python project
+# Try the Python starter project
 python3 examples/projects/python-webhook-worker/worker.py
 python3 -m unittest discover -s examples/projects/python-webhook-worker -p "test_*.py" -v
 ```
@@ -259,7 +291,7 @@ use std::ui::{InputFocus, PointerCapture, EpochFetch, SyncedFeed, DraftSubmit, A
 ## Documentation & Repository Layout
 
 - **The Book:** [**Read online**](https://zacharyfrederick.github.io/spec-lang/) or run `mdbook serve docs/book --open` locally ([`docs/book/src/SUMMARY.md`](docs/book/src/SUMMARY.md)).
-- **Example Catalog:** Browse **15+ standalone specs** and **4 multi-file architectures** (Trading Desk, IBKR Order Entry, Zero-Custody Perp Trader, and MCP Server) in [`docs/examples.md`](docs/examples.md).
+- **Example Catalog:** Browse all **19 standalone specs** and **4 multi-file architectures** (Trading Desk, IBKR Order Entry, Zero-Custody Perp Trader, and MCP Server) in [`docs/examples.md`](docs/examples.md).
 
 ```text
 ├── .agents/skills/spec-lang/    # AI coding agent skill for spec-first workflows
@@ -277,7 +309,7 @@ use std::ui::{InputFocus, PointerCapture, EpochFetch, SyncedFeed, DraftSubmit, A
 │   ├── net.spec                 # Connection, StreamCursor, Subscription
 │   ├── ops.spec                 # GracefulShutdown, FeatureFlag
 │   └── ui.spec                  # InputFocus, PointerCapture, EpochFetch, SyncedFeed, ...
-├── examples/                    # 15+ standalone specs, 4 multi-file systems & 2 starter projects
+├── examples/                    # 19 standalone specs, 4 multi-file systems & 2 starter projects
 │   └── projects/                # Complete runnable Rust (Cargo) and Python 3.11+ apps
 ├── src/
 │   ├── main.rs                  # CLI (`specc check` / `verify` / `build` / `inspect` / `test` / `new` / `std`)
