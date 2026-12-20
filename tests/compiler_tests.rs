@@ -4976,7 +4976,10 @@ fn external_std_and_external_mod_parsing_validation_and_hashing() {
         validate_rust_module_path("::shared_spec::std_modules").unwrap(),
         "::shared_spec::std_modules"
     );
-    assert_eq!(validate_rust_module_path("super::std_mod").unwrap(), "super::std_mod");
+    assert_eq!(
+        validate_rust_module_path("super::std_mod").unwrap(),
+        "super::std_mod"
+    );
 
     // Invalid Rust module paths
     for bad in [
@@ -5067,7 +5070,11 @@ fn external_std_and_external_mod_parsing_validation_and_hashing() {
         "pub mod std_ops {",
         "pub mod std_ui {",
     ] {
-        assert!(std_rs.contains(m), "missing '{}' in generated std bundle", m);
+        assert!(
+            std_rs.contains(m),
+            "missing '{}' in generated std bundle",
+            m
+        );
     }
     assert!(std_rs.contains("pub const STD_SERDE_ENABLED: bool = false;"));
     assert!(std_rs.contains("pub fn can_transition_from("));
@@ -5104,12 +5111,30 @@ fn wire_case_conversion_and_validation_diagnostics() {
     use spec_lang::ast::WireCase;
 
     // All 6 casing rules on multi-word, single-word, acronyms, and digits
-    assert_eq!(WireCase::SnakeCase.convert("PendingApproval"), "pending_approval");
-    assert_eq!(WireCase::KebabCase.convert("PendingApproval"), "pending-approval");
-    assert_eq!(WireCase::CamelCase.convert("PendingApproval"), "pendingApproval");
-    assert_eq!(WireCase::PascalCase.convert("PendingApproval"), "PendingApproval");
-    assert_eq!(WireCase::ScreamingSnake.convert("PendingApproval"), "PENDING_APPROVAL");
-    assert_eq!(WireCase::Lowercase.convert("PendingApproval"), "pendingapproval");
+    assert_eq!(
+        WireCase::SnakeCase.convert("PendingApproval"),
+        "pending_approval"
+    );
+    assert_eq!(
+        WireCase::KebabCase.convert("PendingApproval"),
+        "pending-approval"
+    );
+    assert_eq!(
+        WireCase::CamelCase.convert("PendingApproval"),
+        "pendingApproval"
+    );
+    assert_eq!(
+        WireCase::PascalCase.convert("PendingApproval"),
+        "PendingApproval"
+    );
+    assert_eq!(
+        WireCase::ScreamingSnake.convert("PendingApproval"),
+        "PENDING_APPROVAL"
+    );
+    assert_eq!(
+        WireCase::Lowercase.convert("PendingApproval"),
+        "pendingapproval"
+    );
 
     assert_eq!(WireCase::SnakeCase.convert("APIKey"), "api_key");
     assert_eq!(WireCase::KebabCase.convert("APIKey"), "api-key");
@@ -5127,7 +5152,8 @@ fn wire_case_conversion_and_validation_diagnostics() {
     // Unknown wire casing name
     let err = check_source("#[wire(bogus_case)]\ntype Side = Long | Short;\n").unwrap_err();
     assert!(
-        err.iter().any(|e| e.contains("Unknown wire casing 'bogus_case'")),
+        err.iter()
+            .any(|e| e.contains("Unknown wire casing 'bogus_case'")),
         "unexpected error: {:?}",
         err
     );
@@ -5135,20 +5161,42 @@ fn wire_case_conversion_and_validation_diagnostics() {
     // Unknown attribute
     let err = check_source("#[rename(snake_case)]\ntype Side = Long | Short;\n").unwrap_err();
     assert!(
-        err.iter().any(|e| e.contains("Unknown attribute '#[rename]'")),
+        err.iter()
+            .any(|e| e.contains("Unknown attribute '#[rename]'")),
         "unexpected error: {:?}",
         err
     );
 
     // #[wire(...)] on non-value-enum items must fail cleanly
     for (src, expected_substr) in [
-        ("#[wire(snake_case)]\ntype Foo { x: u64 }\n", "struct type 'Foo'"),
-        ("#[wire(snake_case)]\ntype Price = i64;\n", "type alias 'Price'"),
-        ("#[wire(snake_case)]\nenum S { A -> B on Go, B -> ! }\n", "not on 'enum'"),
-        ("#[wire(snake_case)]\nsystem App { x: u64 }\n", "not on 'system'"),
-        ("enum S { #[wire(\"a\")] A -> B on Go, B -> ! }\n", "state machine enum 'S'"),
-        ("#[wire(\"literal\")]\ntype Side = Long | Short;\n", "Expected wire casing identifier"),
-        ("type Side = #[wire(snake_case)] Long | Short;\n", "Expected string literal"),
+        (
+            "#[wire(snake_case)]\ntype Foo { x: u64 }\n",
+            "struct type 'Foo'",
+        ),
+        (
+            "#[wire(snake_case)]\ntype Price = i64;\n",
+            "type alias 'Price'",
+        ),
+        (
+            "#[wire(snake_case)]\nenum S { A -> B on Go, B -> ! }\n",
+            "not on 'enum'",
+        ),
+        (
+            "#[wire(snake_case)]\nsystem App { x: u64 }\n",
+            "not on 'system'",
+        ),
+        (
+            "enum S { #[wire(\"a\")] A -> B on Go, B -> ! }\n",
+            "state machine enum 'S'",
+        ),
+        (
+            "#[wire(\"literal\")]\ntype Side = Long | Short;\n",
+            "Expected wire casing identifier",
+        ),
+        (
+            "type Side = #[wire(snake_case)] Long | Short;\n",
+            "Expected string literal",
+        ),
     ] {
         let errs = check_source(src).expect_err(&format!("expected failure for:\n{}", src));
         assert!(
@@ -5161,10 +5209,9 @@ fn wire_case_conversion_and_validation_diagnostics() {
     }
 
     // Duplicate wire strings (explicit override collision & casing collision)
-    let dup_explicit = check_source(
-        "type Scope = #[wire(\"active\")] Active | #[wire(\"active\")] Live;\n",
-    )
-    .unwrap_err();
+    let dup_explicit =
+        check_source("type Scope = #[wire(\"active\")] Active | #[wire(\"active\")] Live;\n")
+            .unwrap_err();
     assert!(
         dup_explicit
             .iter()
@@ -5487,8 +5534,9 @@ fn calc_fee(ticks: PriceTicks) -> i64 implement;
 
     let sys_a_set: BTreeSet<String> = ["SystemA".to_string()].into_iter().collect();
     let sys_b_set: BTreeSet<String> = ["SystemB".to_string()].into_iter().collect();
-    let sys_ab_set: BTreeSet<String> =
-        ["SystemB".to_string(), "SystemA".to_string()].into_iter().collect();
+    let sys_ab_set: BTreeSet<String> = ["SystemB".to_string(), "SystemA".to_string()]
+        .into_iter()
+        .collect();
     let hash_a = compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), false, &sys_a_set);
     let hash_b = compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), false, &sys_b_set);
     let hash_ab = compute_spec_hash_with_options(&pkg, None, &BTreeMap::new(), false, &sys_ab_set);
@@ -5557,8 +5605,14 @@ fn calc_fee(ticks: PriceTicks) -> i64 implement;
     let types_bin = tmp.join("only_types_bin");
     fs::write(&types_rs_path, &only_types_rs).unwrap();
     for (args, out_file) in [
-        (vec!["--edition=2024", "--crate-type=lib", "-D", "warnings"], &types_rlib),
-        (vec!["--edition=2024", "--test", "-D", "warnings"], &types_bin),
+        (
+            vec!["--edition=2024", "--crate-type=lib", "-D", "warnings"],
+            &types_rlib,
+        ),
+        (
+            vec!["--edition=2024", "--test", "-D", "warnings"],
+            &types_bin,
+        ),
     ] {
         let out = Command::new("rustc")
             .args(&args)
@@ -5604,8 +5658,14 @@ fn calc_fee(ticks: PriceTicks) -> i64 implement;
     let sys_a_bin = tmp.join("only_a_bin");
     fs::write(&sys_a_path, &only_a_rs).unwrap();
     for (args, out_file) in [
-        (vec!["--edition=2024", "--crate-type=lib", "-D", "warnings"], &sys_a_rlib),
-        (vec!["--edition=2024", "--test", "-D", "warnings"], &sys_a_bin),
+        (
+            vec!["--edition=2024", "--crate-type=lib", "-D", "warnings"],
+            &sys_a_rlib,
+        ),
+        (
+            vec!["--edition=2024", "--test", "-D", "warnings"],
+            &sys_a_bin,
+        ),
     ] {
         let out = Command::new("rustc")
             .args(&args)
@@ -5742,7 +5802,8 @@ enum Draft {
 "#;
     let errs = check_source(wildcard_missing_spread).unwrap_err();
     assert!(
-        errs.iter().any(|e| e.contains("source state 'Idle'") && e.contains("no field 'slug'")),
+        errs.iter()
+            .any(|e| e.contains("source state 'Idle'") && e.contains("no field 'slug'")),
         "unexpected errs: {:?}",
         errs
     );
@@ -6128,7 +6189,11 @@ mod wiki_draft_e2e_tests {
         },
     )
     .expect("compile wiki_draft --reactive leptos");
-    assert!(leptos_rs.contains("pub fn edit_wiki_body(self, new_body: String) -> Result<(), TransitionError>"));
+    assert!(
+        leptos_rs.contains(
+            "pub fn edit_wiki_body(self, new_body: String) -> Result<(), TransitionError>"
+        )
+    );
     assert!(leptos_rs.contains("pub fn open_draft(self, slug: String, title: String, body: String, rev: u64) -> Result<(), TransitionError>"));
 
     let leptos_shim = r#"

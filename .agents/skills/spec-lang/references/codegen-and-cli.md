@@ -5,16 +5,22 @@
 ```bash
 specc check <file.spec | dir>...
 specc verify <file.spec | dir>...
-specc build <file.spec> [--target rust|python] [--serde] [-o <out>] [--check] [--holes <file>] [--force]
+specc build <file.spec> [--target rust|python] [--serde] [--reactive leptos [--reactive-cfg <cfg>]] \
+  [--external-std <path>] [--external-mod <name>=<path>]... \
+  [--only-types | --only-system <Name>...] [-o <out>] [--check] [--holes <file>] [--force]
 specc inspect <file.spec> [--json]
 specc test [--target rust|python] <file.spec | dir>...
 specc new <project-dir>
 specc std [resilience | sync | flow | net | ops | ui]
+specc std emit [--serde] [-o <out>] [--check]
 ```
 
 ### Key Flags & Behaviors
 - `specc check` / `verify` / `test` accept one or more `.spec` files or directories (non-recursive scan for `*.spec`).
 - `specc build --serde` derives `serde::Serialize` / `serde::Deserialize` on generated Rust types, enums, events, systems, and metadata (`--target rust` only).
+- `specc std emit [--serde] [--check] -o <file>` emits one shared Rust file for all embedded `std::*` modules + runtime types. Pass `--external-std <rust_path>` and repeatable `--external-mod <name>=<rust_path>` to `specc build` to deduplicate shared modules across specs (folded into `spec-hash`).
+- `specc build --only-types` (Rust only) emits only domain types, aliases, wire enums, pure `fn` helpers, and required imports. `specc build --only-system <Name>` (repeatable, Rust only) emits root types, pure helpers, `Holes`, and only the selected system(s) + their referenced FSMs (folded into `spec-hash`).
+- `specc build --reactive leptos [--reactive-cfg <cfg>]` generates Leptos reactive stores alongside FSMs/systems (`--target rust` only).
 - `specc build --check <file.spec> -o <generated>` verifies both:
   1. `body-hash` matches the body below the 3-line `@generated` header (detects manual edits).
   2. `spec-hash` matches the current `.spec` + all transitively imported modules (detects stale builds).
@@ -44,6 +50,8 @@ specc std [resilience | sync | flow | net | ops | ui]
 - `pub fn is_terminal(&self) -> bool`
 - `pub fn transition(self, event: MyMachineEvent, next: Self) -> Result<Self, TransitionError>`
 - `pub fn transition_audited(self, event: MyMachineEvent, next: Self) -> Result<(Self, TransitionRecord), TransitionError>`
+- For computed transitions (`-> Target { field = expr, .. } on Ev(arg: T)`): generated 1-line `pub fn ev(self, arg: T) -> Result<Self, TransitionError>` (and `ev_audited`) methods.
+- Closed value enums with `#[wire(...)]` also emit `ALL`, `as_str()`, `AsRef<str>`, `Display`, `FromStr`, and `--serde` `#[serde(rename = "...")]`.
 
 ### Per `system` (`MySystem`)
 - `pub struct MySystem { pub <field>: <Type>, ... }`

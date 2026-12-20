@@ -3,7 +3,7 @@
 ## Lexical Rules & Types
 
 - **Comments:** `//` line comments only. Block comments (`/* ... */`) are not supported.
-- **Literals in expressions:** numbers (`42`, `100.5`, `1_000`), booleans (`true`, `false`), identifiers/variants. String literals (`"..."`) are **not** tokenized by the lexer.
+- **Literals in expressions:** numbers (`42`, `100.5`, `1_000`), booleans (`true`, `false`), identifiers/variants. String literals (`"..."`) are allowed in `#[wire("...")]` attributes, not in general guard/invariant expressions.
 - **Primitive types:** `u8`, `u16`, `u32`, `u64`, `u128`, `usize`, `i8`, `i16`, `i32`, `i64`, `i128`, `isize`, `f32`, `f64`, `bool`, `String`, `()`.
 - **Container types:** `Vec<T>`, `Map<K, V>`, `Set<T>`, `Option<T>`, `Result<T, E>`.
 
@@ -35,7 +35,15 @@ type PriceMicros = i64;
 
 // Closed value sum type (instant choice, NOT a state machine)
 type OrderSide = Long | Short;
+
+// Wire-format closed value enum with casing rule and per-variant string override
+#[wire(snake_case)]
+type ApiScope =
+    | #[wire("market:read")] MarketRead
+    | OrderWrite;
 ```
+
+`#[wire(...)]` supports `snake_case`, `kebab_case`, `screaming_snake`, `pascal_case`, and `camel_case` on closed value enums (plus per-variant `#[wire("...")]` overrides; duplicate wire strings are rejected). Emits `ALL`, `as_str()`, `AsRef<str>`, `Display`, `FromStr`, and `--serde` `#[serde(rename = "...")]` in Rust, and matching string values on `class Name(str, Enum)` in Python.
 
 ## 3. State Machines (`enum`)
 
@@ -65,7 +73,8 @@ Rules enforced by `specc check` and `specc verify`:
 - **Terminal states (`-> !`):** Cannot have outgoing transitions.
 - **Deadlocks:** Non-terminal variants with zero outgoing transitions fail `specc verify`.
 - **Duplicate events:** Two transitions from the same variant with the same `on Event` are only legal if **all** of them have `when` guards (e.g., `when attempt < 3` and `when attempt >= 3`).
-- **Guards (`when <expr>`):** Evaluated against the **source** variant's fields (before transitioning). Can call top-level pure `fn ... = <expr>;` helpers.
+- **Guards (`when <expr>`):** Evaluated against the **source** variant's fields (and any event parameters) before transitioning. Can call top-level pure `fn ... = <expr>;` helpers.
+- **Parameterized events & computed transitions:** Transitions may declare typed event parameters and declarative field updates with `..` spread: `Editing { title: String, body: String, rev: u64 } -> Editing { body = new_body, rev = rev + 1, .. } on EditBody(new_body: String)`. Generates 1-line event methods on the FSM (and matching parameterized `atomic Action(arg: T)` methods in `system`s).
 - **Wildcards (`* -> Target on Event [when guard]`):** Expand onto every non-terminal variant except `Target`, skipping exact duplicates.
 
 ## 4. Systems & `atomic` Coordination (`system`)
@@ -88,7 +97,7 @@ system TradingDesk {
 - **`require <expr>;`:** Supports `!`, `&&`, `||`, parentheses, `true`, `false`, and atoms:
   - `field == UnitVariant` / `field != UnitVariant` (unit variants ONLY)
   - `field is Variant` (works for both unit and payload variants; **required** for payload variants)
-- **Explicit step (`field: From -> To on Event;`):** Requires `field` to currently be in `From`, runs `transition(Event, next)`, and validates that `From -> To on Event` is a legal transition on the enum.
+- **Explicit step (`field: From -> To on Event[(args...)];`):** Requires `field` to currently be in `From`, runs `transition(Event, next)` (or the computed event method when parameterized), and validates that `From -> To on Event` is a legal transition on the enum. `atomic` blocks may declare parameters `atomic Name(arg: T)` and forward them into steps.
 - **Wildcard step (`field: * -> To on Event;`):**
   - If `To` declares a self-loop `To -> To on Event`, the transition always executes.
   - If `To` has **no** self-loop on `Event` and `field` is already in `To`, the step is an **idempotent no-op**.

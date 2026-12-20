@@ -695,11 +695,7 @@ fn rewrite_py_computed_expr(
             let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
             let next_is_dot = i < chars.len() && chars[i] == '.';
             let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
-            let next_is_call = chars[i..]
-                .iter()
-                .find(|c| !c.is_whitespace())
-                .copied()
-                == Some('(');
+            let next_is_call = chars[i..].iter().find(|c| !c.is_whitespace()).copied() == Some('(');
 
             if !prev_is_dot && !prev_is_path && ident == "prev" && next_is_dot {
                 i += 1;
@@ -865,10 +861,8 @@ fn emit_py_computed_base_class(
                         invariants,
                     );
                 } else {
-                    let raw_guards: Vec<&str> = guarded
-                        .iter()
-                        .filter_map(|t| t.guard.as_deref())
-                        .collect();
+                    let raw_guards: Vec<&str> =
+                        guarded.iter().filter_map(|t| t.guard.as_deref()).collect();
                     let combined = escape_py_str(&raw_guards.join(" || "));
                     writeln!(out, "                else:").unwrap();
                     writeln!(
@@ -1011,11 +1005,7 @@ fn rewrite_py_atomic_arg_expr(expr: &str, s: &SystemDef, atomic_params: &[EventP
             let prev_is_dot = start > 0 && chars[start - 1] == '.';
             let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
             let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
-            let next_is_call = chars[i..]
-                .iter()
-                .find(|c| !c.is_whitespace())
-                .copied()
-                == Some('(');
+            let next_is_call = chars[i..].iter().find(|c| !c.is_whitespace()).copied() == Some('(');
             if !prev_is_dot && !prev_is_path && !next_is_path && !next_is_call {
                 if param_names.contains(ident.as_str()) {
                     out.push_str(&ident);
@@ -1131,8 +1121,7 @@ fn emit_py_system(
             let resolved_ty = resolve_py_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_opt = enum_map.get(base_ty).copied();
-            let is_computed =
-                en_opt.is_some_and(|en| py_event_is_computed_method(en, &step.event));
+            let is_computed = en_opt.is_some_and(|en| py_event_is_computed_method(en, &step.event));
             let is_unit_target = en_opt
                 .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
                 .is_some_and(|v| v.fields.is_empty());
@@ -1169,10 +1158,8 @@ fn emit_py_system(
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_snake = to_snake_case(base_ty);
             let en_opt = enum_map.get(base_ty).copied();
-            let is_computed =
-                en_opt.is_some_and(|en| py_event_is_computed_method(en, &step.event));
-            let target_variant =
-                en_opt.and_then(|e| e.variants.iter().find(|v| v.name == step.to));
+            let is_computed = en_opt.is_some_and(|en| py_event_is_computed_method(en, &step.event));
+            let target_variant = en_opt.and_then(|e| e.variants.iter().find(|v| v.name == step.to));
             let is_unit_target = target_variant.is_some_and(|v| v.fields.is_empty());
             let target_has_self_loop = target_variant.is_some_and(|v| {
                 v.transitions

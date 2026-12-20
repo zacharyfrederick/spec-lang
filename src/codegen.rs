@@ -346,7 +346,8 @@ fn compute_root_scope(pkg: &LoadedPackage, opts: &CodegenOptions) -> RootScope {
             for name in &u.items {
                 let event_name = format!("{}Event", name);
                 let mut needed = refs.contains(name) || refs.contains(&event_name);
-                if !needed && !opts.only_types
+                if !needed
+                    && !opts.only_types
                     && let Some(d) = dep
                 {
                     // Keep imported enum if any of its variants is referenced in emitted invariants/requires
@@ -585,7 +586,6 @@ fn emit_inline_submodule(
     writeln!(out, "}}\n").unwrap();
 }
 
-
 /// Generates a single self-contained Rust file containing all embedded `std::*` modules
 /// (`std_resilience`, `std_sync`, `std_flow`, `std_net`, `std_ops`, `std_ui`) and shared
 /// runtime types (`TransitionError`, `StateMeta`, `TransitionMeta`, `MachineMeta`, `TransitionRecord`).
@@ -661,10 +661,8 @@ pub fn generate_rust_package_with_options(pkg: &LoadedPackage, opts: CodegenOpti
     writeln!(out, "pub const SPEC_HASH: &str = \"{}\";", spec_hash).unwrap();
     writeln!(out).unwrap();
 
-    let needs_btree_map =
-        uses_type_in_emitted(&pkg.root, "Map", &opts, scope.emit_enums.as_ref());
-    let needs_btree_set =
-        uses_type_in_emitted(&pkg.root, "Set", &opts, scope.emit_enums.as_ref());
+    let needs_btree_map = uses_type_in_emitted(&pkg.root, "Map", &opts, scope.emit_enums.as_ref());
+    let needs_btree_set = uses_type_in_emitted(&pkg.root, "Set", &opts, scope.emit_enums.as_ref());
     if needs_btree_map {
         writeln!(out, "use std::collections::BTreeMap;").unwrap();
     }
@@ -1259,7 +1257,6 @@ fn emit_pure_fn(out: &mut String, f: &PureFnDef) {
     writeln!(out, "}}\n").unwrap();
 }
 
-
 fn emit_type(out: &mut String, t: &TypeDef, opts: &CodegenOptions) {
     if opts.serde {
         writeln!(
@@ -1276,7 +1273,6 @@ fn emit_type(out: &mut String, t: &TypeDef, opts: &CodegenOptions) {
     }
     writeln!(out, "}}\n").unwrap();
 }
-
 
 fn emit_machine_meta_literal(out: &mut String, e: &EnumDef, indent: &str) {
     writeln!(out, "MachineMeta {{").unwrap();
@@ -1754,7 +1750,11 @@ fn guard_uses_event_param(guard: &str, event_params: &[EventParam]) -> bool {
     false
 }
 
-fn count_ident_occurrences(expr: &str, param_map: &HashMap<&str, &str>, counts: &mut HashMap<String, usize>) {
+fn count_ident_occurrences(
+    expr: &str,
+    param_map: &HashMap<&str, &str>,
+    counts: &mut HashMap<String, usize>,
+) {
     let chars: Vec<char> = expr.chars().collect();
     let mut i = 0;
     while i < chars.len() {
@@ -1833,11 +1833,7 @@ fn rewrite_computed_expr(
             let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
             let next_is_dot = i < chars.len() && chars[i] == '.';
             let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
-            let next_is_call = chars[i..]
-                .iter()
-                .find(|c| !c.is_whitespace())
-                .copied()
-                == Some('(');
+            let next_is_call = chars[i..].iter().find(|c| !c.is_whitespace()).copied() == Some('(');
 
             if !prev_is_dot && !prev_is_path && ident == "prev" && next_is_dot {
                 i += 1; // skip '.'
@@ -1943,7 +1939,11 @@ fn emit_enum_computed_methods(
         }
 
         writeln!(out, "        let __from_name = self.state_name();").unwrap();
-        writeln!(out, "        let (__next, __to_name): (Self, &'static str) = match &*self {{").unwrap();
+        writeln!(
+            out,
+            "        let (__next, __to_name): (Self, &'static str) = match &*self {{"
+        )
+        .unwrap();
 
         for (from_var, trs) in &by_from {
             let prev_pat = variant_bind_pattern(&from_var.name, &from_var.fields, "__prev_");
@@ -1960,7 +1960,8 @@ fn emit_enum_computed_methods(
                 if let Some(guard) = &t.guard {
                     let all_clone: HashSet<String> =
                         canonical_params.iter().map(|p| p.name.clone()).collect();
-                    let cond = rewrite_computed_expr(guard, &from_var.fields, &param_map, &all_clone);
+                    let cond =
+                        rewrite_computed_expr(guard, &from_var.fields, &param_map, &all_clone);
                     let escaped = escape_rust_str(guard);
                     writeln!(
                         out,
@@ -1995,7 +1996,8 @@ fn emit_enum_computed_methods(
                         .map(|(tp, cp)| (tp.name.as_str(), cp.name.as_str()))
                         .collect();
                     let guard = t.guard.as_deref().unwrap();
-                    let cond = rewrite_computed_expr(guard, &from_var.fields, &param_map, &all_clone);
+                    let cond =
+                        rewrite_computed_expr(guard, &from_var.fields, &param_map, &all_clone);
                     let kw = if idx == 0 { "if" } else { "} else if" };
                     writeln!(out, "                {} {} {{", kw, cond).unwrap();
                     emit_computed_arm_body(
@@ -2028,10 +2030,8 @@ fn emit_enum_computed_methods(
                     );
                     writeln!(out, "                }}").unwrap();
                 } else {
-                    let raw_guards: Vec<&str> = guarded
-                        .iter()
-                        .filter_map(|t| t.guard.as_deref())
-                        .collect();
+                    let raw_guards: Vec<&str> =
+                        guarded.iter().filter_map(|t| t.guard.as_deref()).collect();
                     let combined = escape_rust_str(&raw_guards.join(" || "));
                     writeln!(out, "                }} else {{").unwrap();
                     writeln!(
@@ -2060,7 +2060,12 @@ fn emit_enum_computed_methods(
         writeln!(out, "        }};").unwrap();
         writeln!(out, "        *self = __next;").unwrap();
         writeln!(out, "        Ok(TransitionRecord {{").unwrap();
-        writeln!(out, "            machine: \"{}\",", escape_rust_str(&e.name)).unwrap();
+        writeln!(
+            out,
+            "            machine: \"{}\",",
+            escape_rust_str(&e.name)
+        )
+        .unwrap();
         writeln!(out, "            from: __from_name,").unwrap();
         writeln!(out, "            event: \"{}\",", escape_rust_str(ev_name)).unwrap();
         writeln!(out, "            to: __to_name,").unwrap();
@@ -2097,7 +2102,8 @@ fn emit_computed_arm_body(
         writeln!(out, "{indent}let __next = Self::{} {{", to_var.name).unwrap();
         for tf in &to_var.fields {
             if let Some(upd) = t.field_updates.iter().find(|u| u.field == tf.name) {
-                let rhs = rewrite_computed_expr(&upd.expr, &from_var.fields, param_map, &clone_params);
+                let rhs =
+                    rewrite_computed_expr(&upd.expr, &from_var.fields, param_map, &clone_params);
                 writeln!(out, "{indent}    {}: {},", tf.name, rhs).unwrap();
             } else {
                 writeln!(
@@ -2169,7 +2175,12 @@ fn emit_computed_arm_body(
         }
     }
 
-    writeln!(out, "{indent}(__next, \"{}\")", escape_rust_str(&to_var.name)).unwrap();
+    writeln!(
+        out,
+        "{indent}(__next, \"{}\")",
+        escape_rust_str(&to_var.name)
+    )
+    .unwrap();
 }
 
 fn collect_multi_use_atomic_params(atomic: &AtomicAction) -> HashSet<String> {
@@ -2235,11 +2246,7 @@ fn rewrite_atomic_arg_expr(
             let prev_is_path = start >= 2 && chars[start - 1] == ':' && chars[start - 2] == ':';
             let next_is_dot = i < chars.len() && chars[i] == '.';
             let next_is_path = i + 1 < chars.len() && chars[i] == ':' && chars[i + 1] == ':';
-            let next_is_call = chars[i..]
-                .iter()
-                .find(|c| !c.is_whitespace())
-                .copied()
-                == Some('(');
+            let next_is_call = chars[i..].iter().find(|c| !c.is_whitespace()).copied() == Some('(');
 
             if !prev_is_dot && !prev_is_path && !next_is_path && !next_is_call {
                 if param_names.contains(ident.as_str()) {
@@ -2477,8 +2484,7 @@ fn emit_system(
             let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_opt = enum_map.get(base_ty).copied();
-            let is_computed =
-                en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
+            let is_computed = en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
             let is_unit_target = en_opt
                 .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
                 .is_some_and(|v| v.fields.is_empty());
@@ -2528,10 +2534,8 @@ fn emit_system(
             let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_opt = enum_map.get(base_ty).copied();
-            let is_computed =
-                en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
-            let target_variant =
-                en_opt.and_then(|e| e.variants.iter().find(|v| v.name == step.to));
+            let is_computed = en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
+            let target_variant = en_opt.and_then(|e| e.variants.iter().find(|v| v.name == step.to));
             let is_unit_target = target_variant.is_some_and(|v| v.fields.is_empty());
             let target_has_self_loop = target_variant.is_some_and(|v| {
                 v.transitions
@@ -3267,8 +3271,7 @@ fn emit_leptos_system_store(
             let resolved_ty = resolve_alias_ty(&field.ty, type_aliases);
             let base_ty = resolved_ty.split('<').next().unwrap_or(resolved_ty);
             let en_opt = enum_map.get(base_ty).copied();
-            let is_computed =
-                en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
+            let is_computed = en_opt.is_some_and(|en| event_is_computed_method(en, &step.event));
             let is_unit_target = en_opt
                 .and_then(|e| e.variants.iter().find(|v| v.name == step.to))
                 .is_some_and(|v| v.fields.is_empty());
@@ -3912,7 +3915,6 @@ fn emit_leptos_system_store(
     writeln!(out, "}}\n").unwrap();
 }
 
-
 fn contains_self_field_ref(expr: &str, needle: &str) -> bool {
     let bytes = expr.as_bytes();
     let nbytes = needle.as_bytes();
@@ -4044,7 +4046,6 @@ fn emit_holes_blanket_wrapper(
     }
     writeln!(out, "}}\n").unwrap();
 }
-
 
 fn emit_holes_trait(out: &mut String, holes: &[&HoleDef], opts: &CodegenOptions) {
     writeln!(

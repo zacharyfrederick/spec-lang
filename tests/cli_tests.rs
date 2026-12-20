@@ -1392,7 +1392,15 @@ system SystemB {
     let sys_a_rs = tmp.join("gen_sys_a.rs");
     let sys_both_rs = tmp.join("gen_sys_both.rs");
 
-    assert!(specc().args(["std", "emit", "-o"]).arg(&std_rs).output().unwrap().status.success());
+    assert!(
+        specc()
+            .args(["std", "emit", "-o"])
+            .arg(&std_rs)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     assert!(
         specc()
             .args(["build", "--only-types"])

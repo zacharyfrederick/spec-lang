@@ -29,9 +29,9 @@ Use this workflow to design, verify, compile, and wire `.spec` specifications wi
 | :--- | :--- |
 | Domain record | `type Order { id: String, qty: u64 }` |
 | Type alias | `type PriceMicros = i64;` |
-| Closed value choice (not an FSM) | `type Side = Long \| Short;` |
-| State machine | `enum Name[<T>] { State { ... } -> Next on Event [when guard], Done -> !, * -> Reset on Abort }` |
-| Multi-machine composition | `system App { a: MachineA = Init, ..., atomic Step { require ...; a: X -> Y on Ev; } }` |
+| Closed value choice (not an FSM) | `#[wire(snake_case)] type Side = Long \| Short;` |
+| State machine | `enum Name[<T>] { State { ... } -> Next [{ f = expr, .. }] on Event[(a: T)] [when guard], Done -> !, * -> Reset on Abort }` |
+| Multi-machine composition | `system App { a: MachineA = Init, ..., atomic Step[(a: T)] { require ...; a: X -> Y on Ev[(a)]; } }` |
 | State / transition / system laws | `invariant Target { State { ...; } From -> To [on Ev] { ...; } <global_expr>; }` |
 | Pure helper usable in guards/invariants | `fn is_valid(x: u64) -> bool = x > 0;` |
 | Typed implementation hole | `fn` / `effect` / `async effect name(a: T) -> R implement;` |
@@ -43,7 +43,7 @@ Use this workflow to design, verify, compile, and wire `.spec` specifications wi
 - Mark absorbing states with `-> !` (terminal states cannot have outgoing transitions; non-terminal states with zero outgoing transitions fail `specc verify` as deadlocks).
 - Use `is Variant` (not `==` / `!=`) when testing payload-carrying variants in `invariant` or `atomic` `require` clauses.
 - Coordinate cross-machine invariants with `atomic` blocks inside `system` so `specc verify` proves safety across reachable interleavings.
-- Only `//` line comments are supported (no `/* ... */`), and string literals are not tokenized in spec expressions.
+- Only `//` line comments are supported (no `/* ... */`). String literals are supported in `#[wire("...")]` attributes (not in general guard/invariant expressions).
 
 For full grammar, collection invariants (`forall`, `sum`, `count`), wildcard semantics, and compiler error fixes, read [references/syntax-and-rules.md](./references/syntax-and-rules.md).
 For all 6 embedded `std::*` modules (26 machines), read [references/stdlib.md](./references/stdlib.md).
@@ -69,6 +69,12 @@ Rust target:
 specc build app.spec -o src/gen_spec.rs --holes src/holes.rs
 # Optional: derive serde::Serialize / serde::Deserialize
 specc build app.spec --serde -o src/gen_spec.rs
+# Optional: share one generated std::* / local module crate across many specs
+specc std emit --serde -o src/std_modules.rs
+specc build app.spec --serde --external-std crate::std_modules --external-mod common=crate::gen_common -o src/gen_spec.rs
+# Optional: emit scoped crates (types only, or selected systems + their FSMs)
+specc build app.spec --serde --only-types -o src/gen_types.rs
+specc build app.spec --serde --only-system App -o src/gen_app.rs
 ```
 
 Python 3.11+ target:
